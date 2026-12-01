@@ -1,0 +1,189 @@
+# Chrome Conector
+
+Ponte local em Node.js + extensão Chrome (Manifest V3) para um agente — por exemplo o Grok Bot — agir no seu Chrome, **somente quando você ligar a extensão**.
+
+Criado por **Fabio Rieger**, com ajuda do Grok Bot.
+
+A extensão começa **desligada**. Enquanto estiver desligada, nenhum comando é executado.
+
+## Aviso de segurança
+
+Leia isto antes de instalar.
+
+- Esta extensão pede a permissão **debugger** e acesso a todos os sites. Isso é necessário para digitar, clicar com o mouse de verdade, rolar, arrastar, usar atalhos e tirar print da página inteira. Com ela ligada, quem envia comandos pode ler e controlar as abas do seu Chrome.
+- **Quem tem o token controla o Chrome**, enquanto a extensão estiver ligada. Trate o token como uma senha.
+- **Nunca compartilhe o token**, não o coloque em repositório, print, e-mail ou chat público. Cada instalação gera o próprio token; o de outra pessoa não serve para você, e o seu não deve ir para lugar nenhum.
+- A ponte escuta **apenas** em `127.0.0.1` (o próprio computador). Ela não fica aberta na internet. Mesmo assim, qualquer programa na sua máquina que conheça o token pode enviar comandos.
+- O conector começa **desligado**. Ligue só quando quiser que o agente use o Chrome; desligue depois. Para mudanças em contas (enviar, apagar, alterar configuração), o combinado razoável é o agente pedir o seu OK antes.
+- O uso é **por sua conta e risco**. Este software é oferecido como está, sem garantia — veja a [licença MIT](LICENSE).
+
+## O que você precisa
+
+- Google Chrome
+- [Node.js](https://nodejs.org/) 18 ou mais recente (`node -v` no Terminal)
+
+## Como instalar
+
+### 1. Baixar o projeto
+
+Clone este repositório ou baixe o ZIP e descompacte em uma pasta permanente (a extensão e a ponte vão apontar para ela).
+
+### 2. Subir a ponte local
+
+No Terminal, na pasta deste projeto:
+
+```bash
+node bridge.js
+```
+
+Ela escuta **apenas** em `http://127.0.0.1:8765`.
+
+Na primeira execução, um token aleatório é gravado em `~/.chrome-conector/token` (permissão `600`). O token também aparece no Terminal. Deixe essa janela aberta, ou use o LaunchAgent abaixo.
+
+### 3. (Opcional, macOS) iniciar a ponte no login
+
+Para a ponte subir sozinha quando você entrar no Mac:
+
+1. No Terminal, anote o caminho do Node e o da pasta do projeto:
+
+   ```bash
+   which node
+   pwd
+   ```
+
+2. Copie o modelo `macos/chrome-conector.plist.example` para `~/Library/LaunchAgents/com.fabiorieger.chrome-conector.plist`.
+3. Troque `CAMINHO_DO_NODE` e `CAMINHO_DO_PROJETO` pelos caminhos reais (sem `~`; use o caminho completo, por exemplo `/Users/seu-usuario/...`).
+4. Carregue o serviço:
+
+   ```bash
+   launchctl load ~/Library/LaunchAgents/com.fabiorieger.chrome-conector.plist
+   ```
+
+Para desativar: `launchctl unload ~/Library/LaunchAgents/com.fabiorieger.chrome-conector.plist`.
+
+### 4. Instalar a extensão no Chrome
+
+1. Abra `chrome://extensions`
+2. Ative **Modo do desenvolvedor** (canto superior direito)
+3. Clique em **Carregar sem compactação**
+4. Escolha a pasta `extensao` deste projeto (a que contém o `manifest.json`)
+
+### 5. Colar o token e ligar
+
+1. Clique no ícone do Chrome Conector na barra do Chrome
+2. Cole o token e clique em **Salvar token**
+3. Clique em **Ligar**
+
+Enquanto estiver ligada, o ícone mostra o selo **ON**.
+
+## Para desligar
+
+Clique no ícone da extensão e em **Desligar**. O selo ON some e o agente para de agir no Chrome.
+
+Para encerrar a ponte (se você a subiu no Terminal), volte ao Terminal e aperte `Ctrl+C`. Se quiser, remova a extensão em `chrome://extensions`.
+
+## Uso pela linha de comando
+
+Os comandos vão para a ponte no próprio computador (nunca pela internet). Exemplo:
+
+```bash
+curl -sS -X POST http://127.0.0.1:8765/cmd \
+  -H "X-Token: $(cat ~/.chrome-conector/token)" \
+  -H "Content-Type: application/json" \
+  -d '{"action":"list_tabs"}'
+```
+
+A ponte espera até 60 segundos pela resposta da extensão. Se a extensão estiver desligada, o comando não é executado.
+
+## Ações
+
+Todas recebem o `tabId` da aba, exceto `list_tabs` e `open_url`. Exemplos de JSON no corpo do `POST /cmd`:
+
+**Abas e navegação**
+
+```json
+{"action":"list_tabs"}
+{"action":"open_url","url":"https://example.com"}
+{"action":"switch_tab","tabId":123}
+{"action":"activate_tab","tabId":123}
+{"action":"close_tab","tabId":123}
+{"action":"navigate","tabId":123,"url":"https://example.com"}
+{"action":"back","tabId":123}
+{"action":"forward","tabId":123}
+{"action":"reload","tabId":123}
+```
+
+`switch_tab` e `activate_tab` fazem a mesma coisa: ativam a aba e focam a janela. `open_url` sempre abre uma aba nova.
+
+**Leitura e preenchimento**
+
+```json
+{"action":"read_page","tabId":123}
+{"action":"get_html","tabId":123,"selector":"#titulo"}
+{"action":"click","tabId":123,"selector":"#enviar"}
+{"action":"fill","tabId":123,"selector":"#nome","value":"Fabio"}
+{"action":"select_option","tabId":123,"selector":"#cor","value":"azul"}
+{"action":"type","tabId":123,"selector":"#editor","text":"linha1\nlinha2","clear":true}
+{"action":"wait","ms":500}
+```
+
+`click` usa o clique do DOM (às vezes insuficiente em menus do Google Docs). `type` digita no teclado de verdade; no texto, `\\n` vira Enter. `get_html` devolve o `outerHTML` (até cerca de 100 mil caracteres; `selector` é opcional).
+
+**Mouse e teclado de verdade** (o Chrome mostra a faixa de depuração)
+
+```json
+{"action":"mouse_click","tabId":123,"selector":"#menu-btn"}
+{"action":"mouse_click","tabId":123,"x":120,"y":80,"button":"right"}
+{"action":"mouse_click","tabId":123,"selector":"#item","clickCount":2}
+{"action":"mouse_move","tabId":123,"selector":"#hover"}
+{"action":"scroll","tabId":123,"selector":"#fim"}
+{"action":"scroll","tabId":123,"deltaY":800}
+{"action":"drag","tabId":123,"fromX":40,"fromY":40,"toX":300,"toY":80}
+{"action":"press_key","tabId":123,"key":"Enter"}
+{"action":"press_key","tabId":123,"key":"Cmd+A"}
+{"action":"press_key","tabId":123,"key":"Alt+/"}
+{"action":"press_key","tabId":123,"key":"c","modifiers":{"cmd":true}}
+```
+
+`mouse_click` aceita `selector` (centro do elemento, com iframes simples da mesma origem) ou `x`,`y` da tela. Opções: `button` (`left`, `right`, `middle`), `clickCount` (2 = duplo clique) e `modifiers`. Atalhos como Cmd+A / Cmd+C / Cmd+V usam os comandos de edição do Chrome quando necessário.
+
+**Print e JavaScript**
+
+```json
+{"action":"screenshot","tabId":123}
+{"action":"screenshot","tabId":123,"full":true}
+{"action":"eval","tabId":123,"expression":"document.title"}
+```
+
+`screenshot` com `full:true` captura a página inteira. A ação `eval` executa JavaScript na página e devolve o resultado; é poderosa — use só quando as outras ações não bastarem.
+
+Não há ação para ler cookies.
+
+## Dica: Google Docs
+
+O Google Docs não se comporta como uma página comum.
+
+- Para digitar no corpo do documento, use o seletor `.docs-texteventtarget-iframe` na ação `type`.
+- O campo do título não é o corpo: clicar Enter no título não devolve o foco ao texto.
+- A ação `click` (clique do DOM) costuma falhar nos menus. Prefira `mouse_move` e em seguida `mouse_click` — por exemplo no menu Arquivo (`#docs-file-menu`). Passe o mouse no item antes de clicar.
+- A ação `eval` pode ser bloqueada pelo Trusted Types do Docs.
+- Um documento em branco que nunca foi editado pode ainda não existir no Drive; nesse caso, "Mover para a lixeira" fica desabilitado.
+
+Enquanto rodam ações de mouse, teclado ou print completo, o Chrome mostra a faixa "está depurando este navegador". É esperado e some quando a ação termina.
+
+## Permissões (por que cada uma existe)
+
+A extensão pede o mínimo para funcionar, mas o alcance é grande de propósito: ela precisa ler e clicar em qualquer aba aberta.
+
+- **tabs** — listar abas, abrir um endereço e tirar print da aba visível
+- **scripting** — ler o texto da página, clicar e preencher campos
+- **storage** — lembrar se está ligada/desligada e guardar o token só neste computador
+- **activeTab** — permissão auxiliar ao agir na aba
+- **alarms** — acordar a extensão a cada ~30 segundos, caso o Chrome a adormeça enquanto ela está ligada
+- **debugger** — necessária para digitar, clicar com o mouse de verdade, rolar, arrastar, atalhos de teclado e print da página inteira
+- **windows** — focar a janela da aba em que o agente vai agir
+- **Acesso a todos os sites (`<all_urls>`)** — necessário para agir em qualquer página aberta e para falar com a ponte em `127.0.0.1`. Sem isso, o conector só funcionaria em um site fixo
+
+## Licença
+
+[MIT](LICENSE) — Copyright (c) 2026 Fabio Rieger.

@@ -1,0 +1,12 @@
+.DS_Store
+*.log
+*.err
+*.jpg
+*.jpeg
+token
+.tabid
+.env
+*.pem
+node_modules/
+.chrome-conector/
+*.zip
