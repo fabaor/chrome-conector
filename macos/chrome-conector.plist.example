@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.fabiorieger.chrome-conector</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>CAMINHO_DO_NODE</string>
+    <string>CAMINHO_DO_PROJETO/bridge.js</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>CAMINHO_DO_PROJETO</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/tmp/chrome-conector.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/chrome-conector.err.log</string>
+</dict>
+</plist>

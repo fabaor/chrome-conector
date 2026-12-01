@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chrome Conector</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main>
+    <header>
+      <img src="icons/icon32.png" width="28" height="28" alt="">
+      <div>
+        <h1>Chrome Conector</h1>
+        <p class="subtitle">O Grok Bot só age quando isto estiver ligado.</p>
+      </div>
+    </header>
+
+    <button id="toggle" type="button" class="toggle off" aria-pressed="false">Ligar</button>
+
+    <section class="token-box">
+      <label for="token">Token da ponte</label>
+      <input id="token" type="text" autocomplete="off" spellcheck="false" placeholder="Cole o token gerado pela ponte">
+      <button id="salvar-token" type="button" class="secondary">Salvar token</button>
+      <p id="token-msg" class="msg" hidden></p>
+    </section>
+
+    <p id="status" class="status">Desligada</p>
+  </main>
+  <script src="popup.js"></script>
+</body>
+</html>
