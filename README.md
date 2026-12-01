@@ -28,6 +28,12 @@ Leia isto antes de instalar.
 
 Clone este repositório ou baixe o ZIP e descompacte em uma pasta permanente (a extensão e a ponte vão apontar para ela).
 
+Se a pasta `extensao/icons/` ainda não tiver os quatro arquivos PNG, gere os ícones oficiais:
+
+```bash
+node scripts/extract-icons.js
+```
+
 ### 2. Subir a ponte local
 
 No Terminal, na pasta deste projeto:
