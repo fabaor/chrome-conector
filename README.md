@@ -2,7 +2,7 @@
 
 Ponte local em Node.js + extensão Chrome (Manifest V3) para um agente — por exemplo o Grok Bot — agir no seu Chrome, **somente quando você ligar a extensão**.
 
-Criado por **Fabio Rieger**, com ajuda do Grok Bot.
+Criado por **Fabio Rieger**.
 
 A extensão começa **desligada**. Enquanto estiver desligada, nenhum comando é executado.
 
