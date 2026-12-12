@@ -1,96 +1,98 @@
+🇧🇷 [Versão em Português](README.pt-BR.md)
+
 # Chrome Conector
 
-Ponte local em Node.js + extensão Chrome (Manifest V3) para um agente — por exemplo o Grok Bot — agir no seu Chrome, **somente quando você ligar a extensão**.
+A local Node.js bridge + Chrome extension (Manifest V3) that lets an agent — for example Grok Bot — act in your Chrome, **only while you have the extension turned on**.
 
-Criado por **Fabio Rieger**.
+Created by **Fabio Rieger**.
 
-A extensão começa **desligada**. Enquanto estiver desligada, nenhum comando é executado.
+The extension starts **off**. While it is off, no command is executed.
 
-## Aviso de segurança
+## Security warning
 
-Leia isto antes de instalar.
+Read this before installing.
 
-- Esta extensão pede a permissão **debugger** e acesso a todos os sites. Isso é necessário para digitar, clicar com o mouse de verdade, rolar, arrastar, usar atalhos e tirar print da página inteira. Com ela ligada, quem envia comandos pode ler e controlar as abas do seu Chrome.
-- **Quem tem o token controla o Chrome**, enquanto a extensão estiver ligada. Trate o token como uma senha.
-- **Nunca compartilhe o token**, não o coloque em repositório, print, e-mail ou chat público. Cada instalação gera o próprio token; o de outra pessoa não serve para você, e o seu não deve ir para lugar nenhum.
-- A ponte escuta **apenas** em `127.0.0.1` (o próprio computador). Ela não fica aberta na internet. Mesmo assim, qualquer programa na sua máquina que conheça o token pode enviar comandos.
-- O conector começa **desligado**. Ligue só quando quiser que o agente use o Chrome; desligue depois. Para mudanças em contas (enviar, apagar, alterar configuração), o combinado razoável é o agente pedir o seu OK antes.
-- O uso é **por sua conta e risco**. Este software é oferecido como está, sem garantia — veja a [licença MIT](LICENSE).
+- This extension asks for the **debugger** permission and access to all sites. This is required to type, perform real mouse clicks, scroll, drag, use shortcuts and capture the full page. While it is on, whoever sends commands can read and control the tabs in your Chrome.
+- **Whoever has the token controls Chrome**, while the extension is on. Treat the token like a password.
+- **Never share the token**, and don't put it in a repository, screenshot, email or public chat. Each installation generates its own token; someone else's won't work for you, and yours shouldn't go anywhere.
+- The bridge listens **only** on `127.0.0.1` (your own computer). It is not open to the internet. Even so, any program on your machine that knows the token can send commands.
+- The connector starts **off**. Turn it on only when you want the agent to use Chrome; turn it off afterwards. For changes to accounts (sending, deleting, changing settings), a reasonable agreement is for the agent to ask for your OK first.
+- Use is **at your own risk**. This software is provided as is, without warranty — see the [MIT license](LICENSE).
 
-## O que você precisa
+## What you need
 
 - Google Chrome
-- [Node.js](https://nodejs.org/) 18 ou mais recente (`node -v` no Terminal)
+- [Node.js](https://nodejs.org/) 18 or newer (`node -v` in Terminal)
 
-## Como instalar
+## How to install
 
-### 1. Baixar o projeto
+### 1. Download the project
 
-Clone este repositório ou baixe o ZIP e descompacte em uma pasta permanente (a extensão e a ponte vão apontar para ela).
+Clone this repository or download the ZIP and unzip it into a permanent folder (the extension and the bridge will point to it).
 
-Se a pasta `extensao/icons/` ainda não tiver os quatro arquivos PNG, gere os ícones oficiais:
+If the `extensao/icons/` folder doesn't have the four PNG files yet, generate the official icons:
 
 ```bash
 node scripts/extract-icons.js
 ```
 
-### 2. Subir a ponte local
+### 2. Start the local bridge
 
-No Terminal, na pasta deste projeto:
+In Terminal, inside this project's folder:
 
 ```bash
 node bridge.js
 ```
 
-Ela escuta **apenas** em `http://127.0.0.1:8765`.
+It listens **only** on `http://127.0.0.1:8765`.
 
-Na primeira execução, um token aleatório é gravado em `~/.chrome-conector/token` (permissão `600`). O token também aparece no Terminal. Deixe essa janela aberta, ou use o LaunchAgent abaixo.
+On the first run, a random token is written to `~/.chrome-conector/token` (permission `600`). The token is also shown in Terminal. Leave that window open, or use the LaunchAgent below.
 
-### 3. (Opcional, macOS) iniciar a ponte no login
+### 3. (Optional, macOS) start the bridge at login
 
-Para a ponte subir sozinha quando você entrar no Mac:
+To have the bridge start on its own when you log in to your Mac:
 
-1. No Terminal, anote o caminho do Node e o da pasta do projeto:
+1. In Terminal, note the path to Node and to the project folder:
 
    ```bash
    which node
    pwd
    ```
 
-2. Copie o modelo `macos/chrome-conector.plist.example` para `~/Library/LaunchAgents/com.fabiorieger.chrome-conector.plist`.
-3. Troque `CAMINHO_DO_NODE` e `CAMINHO_DO_PROJETO` pelos caminhos reais (sem `~`; use o caminho completo, por exemplo `/Users/seu-usuario/...`).
-4. Carregue o serviço:
+2. Copy the template `macos/chrome-conector.plist.example` to `~/Library/LaunchAgents/com.fabiorieger.chrome-conector.plist`.
+3. Replace `CAMINHO_DO_NODE` and `CAMINHO_DO_PROJETO` with the real paths (no `~`; use the full path, for example `/Users/your-user/...`).
+4. Load the service:
 
    ```bash
    launchctl load ~/Library/LaunchAgents/com.fabiorieger.chrome-conector.plist
    ```
 
-Para desativar: `launchctl unload ~/Library/LaunchAgents/com.fabiorieger.chrome-conector.plist`.
+To disable it: `launchctl unload ~/Library/LaunchAgents/com.fabiorieger.chrome-conector.plist`.
 
-### 4. Instalar a extensão no Chrome
+### 4. Install the extension in Chrome
 
-1. Abra `chrome://extensions`
-2. Ative **Modo do desenvolvedor** (canto superior direito)
-3. Clique em **Carregar sem compactação**
-4. Escolha a pasta `extensao` deste projeto (a que contém o `manifest.json`)
+1. Open `chrome://extensions`
+2. Turn on **Developer mode** (top right corner)
+3. Click **Load unpacked**
+4. Choose the `extensao` folder of this project (the one containing `manifest.json`)
 
-### 5. Colar o token e ligar
+### 5. Paste the token and turn it on
 
-1. Clique no ícone do Chrome Conector na barra do Chrome
-2. Cole o token e clique em **Salvar token**
-3. Clique em **Ligar**
+1. Click the Chrome Conector icon in the Chrome toolbar
+2. Paste the token and click **Salvar token**
+3. Click **Ligar**
 
-Enquanto estiver ligada, o ícone mostra o selo **ON**.
+While it is on, the icon shows the **ON** badge.
 
-## Para desligar
+## To turn it off
 
-Clique no ícone da extensão e em **Desligar**. O selo ON some e o agente para de agir no Chrome.
+Click the extension icon and then **Desligar**. The ON badge disappears and the agent stops acting in Chrome.
 
-Para encerrar a ponte (se você a subiu no Terminal), volte ao Terminal e aperte `Ctrl+C`. Se quiser, remova a extensão em `chrome://extensions`.
+To stop the bridge (if you started it in Terminal), go back to Terminal and press `Ctrl+C`. If you want, remove the extension in `chrome://extensions`.
 
-## Uso pela linha de comando
+## Command-line usage
 
-Os comandos vão para a ponte no próprio computador (nunca pela internet). Exemplo:
+Commands go to the bridge on your own computer (never over the internet). Example:
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8765/cmd \
@@ -99,13 +101,13 @@ curl -sS -X POST http://127.0.0.1:8765/cmd \
   -d '{"action":"list_tabs"}'
 ```
 
-A ponte espera até 60 segundos pela resposta da extensão. Se a extensão estiver desligada, o comando não é executado.
+The bridge waits up to 60 seconds for the extension's response. If the extension is off, the command is not executed.
 
-## Ações
+## Actions
 
-Todas recebem o `tabId` da aba, exceto `list_tabs` e `open_url`. Exemplos de JSON no corpo do `POST /cmd`:
+All of them take the tab's `tabId`, except `list_tabs` and `open_url`. JSON examples for the `POST /cmd` body:
 
-**Abas e navegação**
+**Tabs and navigation**
 
 ```json
 {"action":"list_tabs"}
@@ -119,9 +121,9 @@ Todas recebem o `tabId` da aba, exceto `list_tabs` e `open_url`. Exemplos de JSO
 {"action":"reload","tabId":123}
 ```
 
-`switch_tab` e `activate_tab` fazem a mesma coisa: ativam a aba e focam a janela. `open_url` sempre abre uma aba nova.
+`switch_tab` and `activate_tab` do the same thing: they activate the tab and focus the window. `open_url` always opens a new tab.
 
-**Leitura e preenchimento**
+**Reading and filling**
 
 ```json
 {"action":"read_page","tabId":123}
@@ -133,9 +135,9 @@ Todas recebem o `tabId` da aba, exceto `list_tabs` e `open_url`. Exemplos de JSO
 {"action":"wait","ms":500}
 ```
 
-`click` usa o clique do DOM (às vezes insuficiente em menus do Google Docs). `type` digita no teclado de verdade; no texto, `\\n` vira Enter. `get_html` devolve o `outerHTML` (até cerca de 100 mil caracteres; `selector` é opcional).
+`click` uses a DOM click (sometimes not enough for Google Docs menus). `type` types with the real keyboard; in the text, `\n` becomes Enter. `get_html` returns the `outerHTML` (up to about 100 thousand characters; `selector` is optional).
 
-**Mouse e teclado de verdade** (o Chrome mostra a faixa de depuração)
+**Real mouse and keyboard** (Chrome shows the debugging bar)
 
 ```json
 {"action":"mouse_click","tabId":123,"selector":"#menu-btn"}
@@ -151,9 +153,9 @@ Todas recebem o `tabId` da aba, exceto `list_tabs` e `open_url`. Exemplos de JSO
 {"action":"press_key","tabId":123,"key":"c","modifiers":{"cmd":true}}
 ```
 
-`mouse_click` aceita `selector` (centro do elemento, com iframes simples da mesma origem) ou `x`,`y` da tela. Opções: `button` (`left`, `right`, `middle`), `clickCount` (2 = duplo clique) e `modifiers`. Atalhos como Cmd+A / Cmd+C / Cmd+V usam os comandos de edição do Chrome quando necessário.
+`mouse_click` accepts `selector` (the center of the element, including simple same-origin iframes) or screen `x`,`y`. Options: `button` (`left`, `right`, `middle`), `clickCount` (2 = double click) and `modifiers`. Shortcuts like Cmd+A / Cmd+C / Cmd+V use Chrome's editing commands when needed.
 
-**Print e JavaScript**
+**Screenshot and JavaScript**
 
 ```json
 {"action":"screenshot","tabId":123}
@@ -161,35 +163,35 @@ Todas recebem o `tabId` da aba, exceto `list_tabs` e `open_url`. Exemplos de JSO
 {"action":"eval","tabId":123,"expression":"document.title"}
 ```
 
-`screenshot` com `full:true` captura a página inteira. A ação `eval` executa JavaScript na página e devolve o resultado; é poderosa — use só quando as outras ações não bastarem.
+`screenshot` with `full:true` captures the whole page. The `eval` action runs JavaScript in the page and returns the result; it is powerful — use it only when the other actions aren't enough.
 
-Não há ação para ler cookies.
+There is no action to read cookies.
 
-## Dica: Google Docs
+## Tip: Google Docs
 
-O Google Docs não se comporta como uma página comum.
+Google Docs doesn't behave like a regular page.
 
-- Para digitar no corpo do documento, use o seletor `.docs-texteventtarget-iframe` na ação `type`.
-- O campo do título não é o corpo: clicar Enter no título não devolve o foco ao texto.
-- A ação `click` (clique do DOM) costuma falhar nos menus. Prefira `mouse_move` e em seguida `mouse_click` — por exemplo no menu Arquivo (`#docs-file-menu`). Passe o mouse no item antes de clicar.
-- A ação `eval` pode ser bloqueada pelo Trusted Types do Docs.
-- Um documento em branco que nunca foi editado pode ainda não existir no Drive; nesse caso, "Mover para a lixeira" fica desabilitado.
+- To type in the body of the document, use the selector `.docs-texteventtarget-iframe` in the `type` action.
+- The title field is not the body: pressing Enter in the title doesn't return focus to the text.
+- The `click` action (DOM click) often fails in the menus. Prefer `mouse_move` followed by `mouse_click` — for example on the File menu (`#docs-file-menu`). Hover over the item before clicking.
+- The `eval` action may be blocked by Docs' Trusted Types.
+- A blank document that has never been edited may not exist in Drive yet; in that case, "Move to trash" is disabled.
 
-Enquanto rodam ações de mouse, teclado ou print completo, o Chrome mostra a faixa "está depurando este navegador". É esperado e some quando a ação termina.
+While mouse, keyboard or full-page screenshot actions run, Chrome shows the "is debugging this browser" bar. This is expected and goes away when the action finishes.
 
-## Permissões (por que cada uma existe)
+## Permissions (why each one exists)
 
-A extensão pede o mínimo para funcionar, mas o alcance é grande de propósito: ela precisa ler e clicar em qualquer aba aberta.
+The extension asks for the minimum it needs to work, but its reach is broad on purpose: it needs to read and click in any open tab.
 
-- **tabs** — listar abas, abrir um endereço e tirar print da aba visível
-- **scripting** — ler o texto da página, clicar e preencher campos
-- **storage** — lembrar se está ligada/desligada e guardar o token só neste computador
-- **activeTab** — permissão auxiliar ao agir na aba
-- **alarms** — acordar a extensão a cada ~30 segundos, caso o Chrome a adormeça enquanto ela está ligada
-- **debugger** — necessária para digitar, clicar com o mouse de verdade, rolar, arrastar, atalhos de teclado e print da página inteira
-- **windows** — focar a janela da aba em que o agente vai agir
-- **Acesso a todos os sites (`<all_urls>`)** — necessário para agir em qualquer página aberta e para falar com a ponte em `127.0.0.1`. Sem isso, o conector só funcionaria em um site fixo
+- **tabs** — list tabs, open an address and take a screenshot of the visible tab
+- **scripting** — read the page text, click and fill fields
+- **storage** — remember whether it is on/off and keep the token only on this computer
+- **activeTab** — helper permission when acting on the tab
+- **alarms** — wake the extension up every ~30 seconds, in case Chrome puts it to sleep while it is on
+- **debugger** — required to type, perform real mouse clicks, scroll, drag, use keyboard shortcuts and capture the full page
+- **windows** — focus the window of the tab the agent is going to act on
+- **Access to all sites (`<all_urls>`)** — required to act on any open page and to talk to the bridge on `127.0.0.1`. Without it, the connector would only work on one fixed site
 
-## Licença
+## License
 
 [MIT](LICENSE) — Copyright (c) 2026 Fabio Rieger.
