@@ -167,6 +167,30 @@ Todas recebem o `tabId` da aba, exceto `list_tabs` e `open_url`. Exemplos de JSO
 
 Não há ação para ler cookies.
 
+**Lote de ações (`batch`) e espera por elemento (`wait_for`)**
+
+`batch` executa vários passos em **um único pedido**, na ordem. Cada passo é um comando normal. Um passo sem `tabId` usa a aba do passo anterior; depois de `open_url`, os passos seguintes usam a aba nova. `open_url`, `navigate` e `reload` esperam a página carregar antes do próximo passo.
+
+```json
+{
+  "action": "batch",
+  "stopOnError": true,
+  "steps": [
+    {"action": "open_url", "url": "https://example.com"},
+    {"action": "wait_for", "selector": "h1", "timeoutMs": 5000},
+    {"action": "read_page"}
+  ]
+}
+```
+
+A resposta traz `data.results`, um item por passo executado, com `step` (posição), `action`, `ok`, `ms` (duração) e `data` ou `error`. Com `stopOnError: true` (padrão), o lote para no primeiro passo que falhar e os passos seguintes não aparecem em `results` (`data.stopped: true`). Com `stopOnError: false`, segue até o fim. Se algum passo falhar, a resposta vem com `ok: false`. Limites: até 50 passos e cerca de 280 segundos por lote (a ponte espera até 300 segundos por um `batch`; pelos outros comandos, até 60).
+
+`wait_for` espera um elemento aparecer na página, em vez de uma pausa fixa. `timeoutMs` é opcional (padrão 10 000, máximo 60 000). Se o elemento não aparecer a tempo, o passo falha. Também funciona fora de um lote.
+
+```json
+{"action":"wait_for","tabId":123,"selector":".resultado","timeoutMs":8000}
+```
+
 ## Dica: Google Docs
 
 O Google Docs não se comporta como uma página comum.

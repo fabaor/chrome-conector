@@ -167,6 +167,30 @@ All of them take the tab's `tabId`, except `list_tabs` and `open_url`. JSON exam
 
 There is no action to read cookies.
 
+**Batch of actions (`batch`) and waiting for an element (`wait_for`)**
+
+`batch` runs several steps in **a single request**, in order. Each step is a normal command. A step without `tabId` uses the tab from the previous step; after `open_url`, the following steps use the new tab. `open_url`, `navigate` and `reload` wait for the page to load before the next step.
+
+```json
+{
+  "action": "batch",
+  "stopOnError": true,
+  "steps": [
+    {"action": "open_url", "url": "https://example.com"},
+    {"action": "wait_for", "selector": "h1", "timeoutMs": 5000},
+    {"action": "read_page"}
+  ]
+}
+```
+
+The response contains `data.results`, one item per executed step, with `step` (index), `action`, `ok`, `ms` (duration) and `data` or `error`. With `stopOnError: true` (the default), the batch stops at the first failing step and later steps are not listed in `results` (`data.stopped: true`). With `stopOnError: false`, it runs to the end. If any step fails, the response has `ok: false`. Limits: up to 50 steps and about 280 seconds per batch (the bridge waits up to 300 seconds for a `batch`; up to 60 for other commands).
+
+`wait_for` waits for an element to appear on the page instead of a fixed pause. `timeoutMs` is optional (default 10,000, maximum 60,000). If the element does not appear in time, the step fails. It also works outside a batch.
+
+```json
+{"action":"wait_for","tabId":123,"selector":".resultado","timeoutMs":8000}
+```
+
 ## Tip: Google Docs
 
 Google Docs doesn't behave like a regular page.

@@ -943,6 +943,96 @@ async function screenshotTab(cmd) {
   return { id: cmd.id, ok: true, data: { dataUrl, mime: 'image/jpeg', full: false } };
 }
 
+async function waitForSelectorInTab(cmd) {
+  const tabId = requireTabId(cmd);
+  if (!tabId) return invalidTab(cmd);
+  const selector = String(cmd.selector || '');
+  if (!selector) return { id: cmd.id, ok: false, error: 'selector é obrigatório' };
+  const timeoutMs = Math.max(0, Math.min(Number(cmd.timeoutMs) || 10_000, 60_000));
+  const start = Date.now();
+  for (;;) {
+    let found;
+    try {
+      found = await inject(tabId, (sel) => {
+        try {
+          return { valid: true, found: Boolean(document.querySelector(sel)) };
+        } catch (_e) {
+          return { valid: false };
+        }
+      }, [selector]);
+    } catch (err) {
+      // durante a troca de página a injeção pode falhar; tenta de novo até o tempo acabar
+      if (Date.now() - start >= timeoutMs) throw err;
+      found = null;
+    }
+    if (found && !found.valid) return { id: cmd.id, ok: false, error: 'selector inválido' };
+    if (found && found.found) {
+      return { id: cmd.id, ok: true, data: { selector, found: true, waited: Date.now() - start } };
+    }
+    if (Date.now() - start >= timeoutMs) {
+      return { id: cmd.id, ok: false, error: `elemento não apareceu em ${timeoutMs} ms: ${selector}` };
+    }
+    await sleep(150);
+  }
+}
+
+const MAX_BATCH_STEPS = 50;
+const MAX_BATCH_MS = 280_000; // abaixo dos 300 s que a ponte espera por um lote
+
+// Executa vários passos em sequência, reaproveitando runCommand.
+// Um passo sem tabId usa a aba do passo anterior (ou a aba aberta por open_url/navigate/switch_tab).
+async function runBatch(cmd) {
+  const steps = cmd.steps;
+  if (!Array.isArray(steps) || !steps.length) {
+    return { id: cmd.id, ok: false, error: 'steps deve ser uma lista com pelo menos um passo' };
+  }
+  if (steps.length > MAX_BATCH_STEPS) {
+    return { id: cmd.id, ok: false, error: `no máximo ${MAX_BATCH_STEPS} passos por lote` };
+  }
+  const stopOnError = cmd.stopOnError !== false;
+  let tabId = requireTabId(cmd) || 0;
+  const results = [];
+  let allOk = true;
+  const batchStart = Date.now();
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    const t0 = Date.now();
+    let r;
+    if (!step || typeof step !== 'object' || typeof step.action !== 'string') {
+      r = { ok: false, error: 'passo inválido: falta action' };
+    } else if (step.action === 'batch') {
+      r = { ok: false, error: 'batch dentro de batch não é permitido' };
+    } else if (Date.now() - batchStart >= MAX_BATCH_MS) {
+      r = { ok: false, error: 'tempo máximo do lote esgotado' };
+    } else {
+      const sub = { ...step, id: cmd.id };
+      if (sub.tabId === undefined && tabId) sub.tabId = tabId;
+      r = await runCommand(sub);
+      if (step.action === 'close_tab') {
+        if (r.ok && requireTabId(sub) === tabId) tabId = 0;
+      } else if (r.ok && r.data && Number(r.data.tabId)) {
+        tabId = Number(r.data.tabId);
+      } else if (requireTabId(sub)) {
+        tabId = requireTabId(sub);
+      }
+    }
+    const entry = { step: i, action: step && step.action, ok: Boolean(r.ok), ms: Date.now() - t0 };
+    if (r.data !== undefined) entry.data = r.data;
+    if (!r.ok) entry.error = r.error || 'erro';
+    results.push(entry);
+    if (!r.ok) {
+      allOk = false;
+      if (stopOnError) break;
+    }
+  }
+  return {
+    id: cmd.id,
+    ok: allOk,
+    data: { results, stopped: results.length < steps.length },
+    error: allOk ? undefined : 'um ou mais passos falharam',
+  };
+}
+
 async function runCommand(cmd) {
   const action = cmd.action;
   try {
@@ -1120,6 +1210,14 @@ async function runCommand(cmd) {
         return { id: cmd.id, ok: false, error: (data && data.error) || 'eval não devolveu resultado' };
       }
       return { id: cmd.id, ok: true, data };
+    }
+
+    if (action === 'wait_for') {
+      return await waitForSelectorInTab(cmd);
+    }
+
+    if (action === 'batch') {
+      return await runBatch(cmd);
     }
 
     if (action === 'select_option') {

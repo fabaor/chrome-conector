@@ -12,9 +12,10 @@ const PORT = Number(process.env.CHROME_CONECTOR_PORT || 8765);
 const HOME = process.env.CHROME_CONECTOR_HOME || path.join(os.homedir(), '.chrome-conector');
 const TOKEN_PATH = path.join(HOME, 'token');
 const CMD_TIMEOUT_MS = 60_000;
+const BATCH_TIMEOUT_MS = 300_000; // um lote soma vários passos; a ponte espera mais por ele
 const POLL_TIMEOUT_MS = 25_000;
 const MAX_BODY = 15 * 1024 * 1024;
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 function loadOrCreateToken() {
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
@@ -192,7 +193,7 @@ async function handleCmd(req, res) {
     'list_tabs', 'open_url', 'read_page', 'click', 'fill', 'screenshot', 'wait', 'type',
     'mouse_click', 'mouse_move', 'scroll', 'drag', 'press_key',
     'switch_tab', 'activate_tab', 'close_tab', 'navigate', 'back', 'forward', 'reload',
-    'get_html', 'eval', 'select_option',
+    'get_html', 'eval', 'select_option', 'wait_for', 'batch',
   ];
   if (!allowed.includes(action)) {
     sendJson(res, 400, { ok: false, error: 'ação inválida' });
@@ -205,6 +206,7 @@ async function handleCmd(req, res) {
     'x', 'y', 'fromX', 'fromY', 'toX', 'toY', 'fromSelector', 'toSelector',
     'button', 'clickCount', 'modifiers', 'deltaX', 'deltaY', 'key',
     'expression', 'code', 'js', 'full', 'option', 'commands', 'steps',
+    'timeoutMs', 'stopOnError',
   ];
   for (const key of pass) {
     if (body[key] !== undefined) message[key] = body[key];
@@ -214,7 +216,7 @@ async function handleCmd(req, res) {
     const timer = setTimeout(() => {
       if (current && current.id === id) current = null;
       resolve(null);
-    }, CMD_TIMEOUT_MS);
+    }, action === 'batch' ? BATCH_TIMEOUT_MS : CMD_TIMEOUT_MS);
     current = { id, message, sent: false, resolve, reject, timer };
     flushCommand();
   });

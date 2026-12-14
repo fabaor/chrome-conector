@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Página lenta</title></head>
+<body>
+<h1>Página lenta</h1>
+<p>O elemento abaixo só aparece 1,5 s depois de carregar.</p>
+<div id="alvo"></div>
+<script>
+  setTimeout(() => {
+    const p = document.createElement('p');
+    p.id = 'tardio';
+    p.textContent = 'apareci depois';
+    document.getElementById('alvo').appendChild(p);
+  }, 1500);
+</script>
+</body></html>
