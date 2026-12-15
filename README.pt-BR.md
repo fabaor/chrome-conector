@@ -135,7 +135,7 @@ Todas recebem o `tabId` da aba, exceto `list_tabs` e `open_url`. Exemplos de JSO
 {"action":"wait","ms":500}
 ```
 
-`click` usa o clique do DOM (às vezes insuficiente em menus do Google Docs). `type` digita no teclado de verdade; no texto, `\\n` vira Enter. `get_html` devolve o `outerHTML` (até cerca de 100 mil caracteres; `selector` é opcional).
+`click` usa o clique do DOM (às vezes insuficiente em menus do Google Docs). `type` digita no teclado de verdade. Desde a 0.5.0, `fill` e `type` leem o campo depois e devolvem `verified`: se o texto não ficou lá, o comando falha com `ok:false`. No texto, `\\n` vira Enter. `get_html` devolve o `outerHTML` (até cerca de 100 mil caracteres; `selector` é opcional).
 
 **Mouse e teclado de verdade** (o Chrome mostra a faixa de depuração)
 
@@ -191,6 +191,54 @@ A resposta traz `data.results`, um item por passo executado, com `step` (posiç�
 {"action":"wait_for","tabId":123,"selector":".resultado","timeoutMs":8000}
 ```
 
+## Novidades da versão 0.5.0
+
+**Conferência depois de `fill` e `type`**
+
+Depois de preencher ou digitar, o conector lê o campo e devolve `verified`.
+
+- `verified:true`: o texto está no campo.
+- Se o texto não entrou (campo somente leitura, máscara que apaga letras, limite de caracteres), o comando volta com `ok:false`, `verified:false` e `actual` com o que ficou no campo.
+- `fill` recusa campo desabilitado ou somente leitura e campo de arquivo (para arquivo, use `upload`).
+- `type` com Tab no texto não confere (o foco muda de campo) e devolve `verified:null`.
+- **Campo de senha:** a conferência é feita dentro da página e só devolve `verified` e `secret:true`. O valor nunca é devolvido.
+
+**Diálogos da página (alert, confirm, prompt)**
+
+Um diálogo trava a aba. Durante `click`, `fill`, `select_option`, `upload`, `type`, `mouse_click` e `press_key`, o conector observa a aba. Se a página abrir um diálogo, o comando volta com `ok:false` e `data.dialog` com tipo, mensagem e endereço. O conector **não responde ao diálogo sozinho**.
+
+```json
+{"action":"dialog","tabId":123}
+{"action":"dialog","tabId":123,"accept":false}
+{"action":"dialog","tabId":123,"accept":true}
+{"action":"dialog","tabId":123,"accept":true,"promptText":"texto"}
+```
+
+- Sem `accept`: só informa se há diálogo (`open`). Se a aba não responde e o diálogo abriu sem o conector observar, volta `open:null` e `unresponsive:true`.
+- Com `accept`: responde ao diálogo (OK ou Cancelar). Use só quando o pedido mandar. O Grok Bot pede seu OK antes de aceitar diálogo que envia, apaga ou confirma algo.
+- Limite do Chrome: só dá para responder a um diálogo que o conector viu abrir. Os detalhes de um diálogo que abriu antes também não aparecem. Nesses casos, quem fecha o diálogo é você.
+- Enquanto um diálogo observado estiver aberto, a faixa de depuração continua, e some quando o diálogo fecha.
+
+**Enviar arquivo (upload)**
+
+```json
+{"action":"upload","tabId":123,"selector":"input[type=file]","path":"~/Downloads/exame.pdf"}
+{"action":"upload","tabId":123,"selector":"#anexos","paths":["~/a.pdf","~/b.png"]}
+```
+
+A ponte lê o arquivo do disco do Mac (caminho absoluto, ou começando com `~/`), até 10 MB por comando. A extensão coloca o arquivo no campo e confere os nomes (`names`, `sizes`). Isso só escolhe o arquivo. Enviar o formulário é outro passo. Também funciona dentro de `batch`.
+
+**Senha salva no Chrome**
+
+```json
+{"action":"password_autofill","tabId":123}
+{"action":"password_autofill","tabId":123,"selector":"#senha"}
+```
+
+A extensão não tem acesso às senhas salvas do Chrome, e nenhum comando lê, devolve ou grava senha. Esta ação faz o que você faria. Ela clica no campo de senha e, se o próprio Chrome oferecer a senha salva para o site, aceita a sugestão. O Enter só é enviado quando o Chrome já mostra a prévia da sugestão no campo. Sem sugestão, nada é enviado e o comando volta com `ok:false` e "o Chrome não ofereceu senha salva".
+
+A resposta tem só `filled` (campo preenchido ou não), `autofilled` (marcado pelo Chrome), `usernameFilled` e `site`. Se o campo já estava preenchido, volta `alreadyFilled:true` sem mexer. Só em páginas http/https. Ela não envia o formulário.
+
 ## Dica: Google Docs
 
 O Google Docs não se comporta como uma página comum.
@@ -212,7 +260,7 @@ A extensão pede o mínimo para funcionar, mas o alcance é grande de propósito
 - **storage** — lembrar se está ligada/desligada e guardar o token só neste computador
 - **activeTab** — permissão auxiliar ao agir na aba
 - **alarms** — acordar a extensão a cada ~30 segundos, caso o Chrome a adormeça enquanto ela está ligada
-- **debugger** — necessária para digitar, clicar com o mouse de verdade, rolar, arrastar, atalhos de teclado e print da página inteira
+- **debugger** — necessária para digitar, clicar com o mouse de verdade, rolar, arrastar, atalhos de teclado, print da página inteira e, desde a 0.5.0, para perceber diálogos durante `click`, `fill`, `select_option` e `upload`
 - **windows** — focar a janela da aba em que o agente vai agir
 - **Acesso a todos os sites (`<all_urls>`)** — necessário para agir em qualquer página aberta e para falar com a ponte em `127.0.0.1`. Sem isso, o conector só funcionaria em um site fixo
 

@@ -135,7 +135,7 @@ All of them take the tab's `tabId`, except `list_tabs` and `open_url`. JSON exam
 {"action":"wait","ms":500}
 ```
 
-`click` uses a DOM click (sometimes not enough for Google Docs menus). `type` types with the real keyboard; in the text, `\n` becomes Enter. `get_html` returns the `outerHTML` (up to about 100 thousand characters; `selector` is optional).
+`click` uses a DOM click (sometimes not enough for Google Docs menus). `type` types with the real keyboard. Since 0.5.0, `fill` and `type` read the field afterwards and return `verified`: if the text did not stay there, the command fails with `ok:false`. In the text, `\n` becomes Enter. `get_html` returns the `outerHTML` (up to about 100 thousand characters; `selector` is optional).
 
 **Real mouse and keyboard** (Chrome shows the debugging bar)
 
@@ -191,6 +191,54 @@ The response contains `data.results`, one item per executed step, with `step` (i
 {"action":"wait_for","tabId":123,"selector":".resultado","timeoutMs":8000}
 ```
 
+## What's new in version 0.5.0
+
+**Check after `fill` and `type`**
+
+After filling or typing, the connector reads the field and returns `verified`.
+
+- `verified:true`: the text is in the field.
+- If the text did not land (read-only field, a mask that drops letters, a character limit), the command returns `ok:false`, `verified:false` and `actual` with what stayed in the field.
+- `fill` refuses a disabled or read-only field, and a file field (for files, use `upload`).
+- `type` with Tab in the text does not check (focus moves to another field) and returns `verified:null`.
+- **Password field:** the check happens inside the page and returns only `verified` and `secret:true`. The value is never returned.
+
+**Page dialogs (alert, confirm, prompt)**
+
+A dialog freezes the tab. During `click`, `fill`, `select_option`, `upload`, `type`, `mouse_click` and `press_key`, the connector watches the tab. If the page opens a dialog, the command returns `ok:false` and `data.dialog` with the type, message and address. The connector **does not answer the dialog by itself**.
+
+```json
+{"action":"dialog","tabId":123}
+{"action":"dialog","tabId":123,"accept":false}
+{"action":"dialog","tabId":123,"accept":true}
+{"action":"dialog","tabId":123,"accept":true,"promptText":"texto"}
+```
+
+- Without `accept`: it only reports whether a dialog is open (`open`). If the tab does not respond and the dialog opened without the connector watching, it returns `open:null` and `unresponsive:true`.
+- With `accept`: it answers the dialog (OK or Cancel). Use it only when the request says so. The agent should ask for your OK before accepting a dialog that sends, deletes or confirms something.
+- Chrome limit: it can only answer a dialog that the connector saw open. Details of a dialog that opened earlier also do not appear. In those cases, you close the dialog yourself.
+- While a watched dialog is open, the debugging bar stays, and it goes away when the dialog closes.
+
+**Upload a file**
+
+```json
+{"action":"upload","tabId":123,"selector":"input[type=file]","path":"~/Downloads/exame.pdf"}
+{"action":"upload","tabId":123,"selector":"#anexos","paths":["~/a.pdf","~/b.png"]}
+```
+
+The bridge reads the file from the Mac disk (absolute path, or starting with `~/`), up to 10 MB per command. The extension puts the file in the field and checks the names (`names`, `sizes`). This only chooses the file. Submitting the form is a separate step. It also works inside `batch`.
+
+**Password saved in Chrome**
+
+```json
+{"action":"password_autofill","tabId":123}
+{"action":"password_autofill","tabId":123,"selector":"#senha"}
+```
+
+The extension cannot read Chrome's saved passwords, and no command reads, returns or stores a password. This action does what you would do. It clicks the password field and, if Chrome itself offers the saved password for the site, accepts the suggestion. Enter is sent only when Chrome is already showing the suggestion preview in the field. With no suggestion, nothing is sent and the command returns `ok:false` and "o Chrome não ofereceu senha salva".
+
+The response has only `filled` (whether the field is filled), `autofilled` (marked by Chrome), `usernameFilled` and `site`. If the field was already filled, it returns `alreadyFilled:true` without changing it. Only on http/https pages. It does not submit the form.
+
 ## Tip: Google Docs
 
 Google Docs doesn't behave like a regular page.
@@ -212,7 +260,7 @@ The extension asks for the minimum it needs to work, but its reach is broad on p
 - **storage** — remember whether it is on/off and keep the token only on this computer
 - **activeTab** — helper permission when acting on the tab
 - **alarms** — wake the extension up every ~30 seconds, in case Chrome puts it to sleep while it is on
-- **debugger** — required to type, perform real mouse clicks, scroll, drag, use keyboard shortcuts and capture the full page
+- **debugger** — required to type, perform real mouse clicks, scroll, drag, use keyboard shortcuts, capture the full page and, since 0.5.0, to notice dialogs during `click`, `fill`, `select_option` and `upload`
 - **windows** — focus the window of the tab the agent is going to act on
 - **Access to all sites (`<all_urls>`)** — required to act on any open page and to talk to the bridge on `127.0.0.1`. Without it, the connector would only work on one fixed site
 
