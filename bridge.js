@@ -15,7 +15,40 @@ const CMD_TIMEOUT_MS = 60_000;
 const BATCH_TIMEOUT_MS = 300_000; // um lote soma vários passos; a ponte espera mais por ele
 const POLL_TIMEOUT_MS = 25_000;
 const MAX_BODY = 15 * 1024 * 1024;
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // soma dos arquivos de um comando
+const MIME = {
+  '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif', '.webp': 'image/webp', '.heic': 'image/heic', '.txt': 'text/plain',
+  '.csv': 'text/csv', '.json': 'application/json', '.xml': 'application/xml', '.zip': 'application/zip',
+  '.doc': 'application/msword', '.xls': 'application/vnd.ms-excel',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.mp4': 'video/mp4', '.mov': 'video/quicktime',
+};
+
+// upload: a ponte lê os arquivos do disco do Mac e manda o conteúdo para a extensão.
+function loadUploadFiles(step, budget) {
+  const list = step.paths !== undefined ? step.paths : (step.path !== undefined ? [step.path] : []);
+  if (!Array.isArray(list) || !list.length) throw new Error('upload precisa de path ou paths');
+  const files = [];
+  for (const raw of list) {
+    const p = String(raw || '').replace(/^~(?=\/)/, os.homedir());
+    if (!path.isAbsolute(p)) throw new Error(`caminho precisa ser absoluto: ${raw}`);
+    let st;
+    try { st = fs.statSync(p); } catch { throw new Error(`arquivo não encontrado: ${raw}`); }
+    if (!st.isFile()) throw new Error(`não é um arquivo: ${raw}`);
+    budget.bytes += st.size;
+    if (budget.bytes > MAX_UPLOAD_BYTES) throw new Error('arquivos grandes demais (máx. 10 MB por comando)');
+    files.push({
+      name: path.basename(p),
+      type: MIME[path.extname(p).toLowerCase()] || '',
+      lastModified: Math.round(st.mtimeMs),
+      b64: fs.readFileSync(p).toString('base64'),
+    });
+  }
+  return files;
+}
 
 function loadOrCreateToken() {
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
@@ -194,6 +227,7 @@ async function handleCmd(req, res) {
     'mouse_click', 'mouse_move', 'scroll', 'drag', 'press_key',
     'switch_tab', 'activate_tab', 'close_tab', 'navigate', 'back', 'forward', 'reload',
     'get_html', 'eval', 'select_option', 'wait_for', 'batch',
+    'upload', 'dialog', 'password_autofill',
   ];
   if (!allowed.includes(action)) {
     sendJson(res, 400, { ok: false, error: 'ação inválida' });
@@ -206,10 +240,26 @@ async function handleCmd(req, res) {
     'x', 'y', 'fromX', 'fromY', 'toX', 'toY', 'fromSelector', 'toSelector',
     'button', 'clickCount', 'modifiers', 'deltaX', 'deltaY', 'key',
     'expression', 'code', 'js', 'full', 'option', 'commands', 'steps',
-    'timeoutMs', 'stopOnError',
+    'timeoutMs', 'stopOnError', 'accept', 'promptText',
   ];
   for (const key of pass) {
     if (body[key] !== undefined) message[key] = body[key];
+  }
+  try {
+    const budget = { bytes: 0 };
+    if (action === 'upload') message.files = loadUploadFiles(body, budget);
+    if (action === 'batch' && Array.isArray(message.steps)) {
+      message.steps = message.steps.map((step) => {
+        if (!step || typeof step !== 'object') return step;
+        const clean = { ...step };
+        delete clean.files;
+        if (clean.action === 'upload') clean.files = loadUploadFiles(clean, budget);
+        return clean;
+      });
+    }
+  } catch (err) {
+    sendJson(res, 400, { ok: false, error: err.message });
+    return;
   }
 
   const result = await new Promise((resolve, reject) => {

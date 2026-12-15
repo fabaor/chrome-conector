@@ -203,10 +203,15 @@ function clickInPage(selector) {
   return { found: true, matched: els.length };
 }
 
-function fillInPage(selector, value) {
+async function fillInPage(selector, value) {
   const els = document.querySelectorAll(selector);
   if (!els.length) return { found: false, matched: 0 };
   const el = els[0];
+  const tag = el.tagName;
+  const type = tag === 'INPUT' ? String(el.type || 'text').toLowerCase() : '';
+  if (type === 'file') return { found: true, matched: els.length, refused: 'campo de arquivo: use a ação upload' };
+  if (el.disabled) return { found: true, matched: els.length, refused: 'campo desabilitado' };
+  if (el.readOnly) return { found: true, matched: els.length, refused: 'campo somente leitura' };
   el.scrollIntoView({ block: 'center', inline: 'nearest' });
   if (typeof el.focus === 'function') el.focus();
   const isContent = el.isContentEditable;
@@ -226,7 +231,17 @@ function fillInPage(selector, value) {
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
-  return { found: true, matched: els.length };
+  // Espera a página reagir (máscaras, filtros) e só então confere o que ficou no campo.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const actual = isContent ? String(el.innerText || el.textContent || '') : String(el.value ?? '');
+  const verified = isContent
+    ? actual.replace(/\s+/g, ' ').trim() === String(value).replace(/\s+/g, ' ').trim()
+    : actual === String(value);
+  const secret = type === 'password';
+  const out = { found: true, matched: els.length, verified, field: type || tag.toLowerCase() };
+  if (secret) out.secret = true;
+  else if (!verified) out.actual = actual.slice(0, 300);
+  return out;
 }
 
 async function waitTabComplete(tabId, timeoutMs, opts) {
@@ -247,13 +262,122 @@ async function waitTabComplete(tabId, timeoutMs, opts) {
 }
 
 async function inject(tabId, func, args) {
-  const results = await chrome.scripting.executeScript({
+  const results = await guardDialog(tabId, chrome.scripting.executeScript({
     target: { tabId },
     func,
     args: args || [],
-  });
+  }));
   if (!results || !results.length) throw new Error('a página não devolveu resultado');
   return results[0].result;
+}
+
+// Diálogos JavaScript (alert, confirm, prompt, beforeunload) travam a aba: scripts e eventos
+// ficam esperando alguém responder. O conector percebe pelo depurador e avisa, sem responder.
+const dialogs = new Map(); // tabId -> diálogo aberto
+const attachedTabs = new Set();
+const keptForDialog = new Set(); // abas com depurador mantido por causa de um diálogo aberto
+const DIALOG_FIRST_CHECK_MS = 1500;
+const DIALOG_RECHECK_MS = 4000;
+const GUARD_MAX_MS = 50_000; // abaixo dos 60 s que a ponte espera; a extensão não pode ficar presa
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  const tabId = source && source.tabId;
+  if (!tabId) return;
+  if (method === 'Page.javascriptDialogOpening') {
+    const p = params || {};
+    const info = { type: p.type || 'alert', message: String(p.message || '').slice(0, 500), url: p.url || '' };
+    if (p.type === 'prompt') info.defaultPrompt = String(p.defaultPrompt || '').slice(0, 200);
+    dialogs.set(tabId, info);
+  } else if (method === 'Page.javascriptDialogClosed') {
+    dialogs.delete(tabId);
+    if (keptForDialog.has(tabId)) {
+      keptForDialog.delete(tabId);
+      attachedTabs.delete(tabId);
+      chrome.debugger.detach({ tabId }).catch(() => {});
+    }
+  }
+});
+chrome.debugger.onDetach.addListener((source) => {
+  if (source && source.tabId) {
+    attachedTabs.delete(source.tabId);
+    keptForDialog.delete(source.tabId);
+    dialogs.delete(source.tabId);
+  }
+});
+chrome.tabs.onRemoved.addListener((tabId) => dialogs.delete(tabId));
+
+function dialogError(info) {
+  if (info.unresponsive) {
+    const err = new Error('a aba parou de responder, quase sempre por um diálogo (alert, confirm ou prompt) aberto pela página; o diálogo continua aberto');
+    err.dialog = { type: 'desconhecido', unresponsive: true };
+    return err;
+  }
+  const err = new Error(`a página abriu um diálogo (${info.type}) e está travada esperando resposta`);
+  err.dialog = info;
+  return err;
+}
+
+function timeout(promise, ms) {
+  return Promise.race([
+    Promise.resolve(promise).then((value) => ({ value }), (error) => ({ error })),
+    sleep(ms).then(() => ({ timedOut: true })),
+  ]);
+}
+
+// Liga o domínio Page sem esperar a resposta: com um diálogo aberto a página não responde,
+// mas o Chrome avisa do diálogo pendente pelo evento Page.javascriptDialogOpening.
+async function enablePage(tabId) {
+  const r = await timeout(chrome.debugger.sendCommand({ tabId }, 'Page.enable', {}), 800);
+  return !r.timedOut;
+}
+
+// Conecta o depurador só para olhar se há diálogo aberto.
+// Devolve o diálogo, { unresponsive: true } se a aba não responde, ou null.
+async function probeDialog(tabId, waitedMs) {
+  if (attachedTabs.has(tabId)) {
+    const seen = dialogs.get(tabId);
+    if (seen) return seen;
+    if ((waitedMs || 0) < DIALOG_FIRST_CHECK_MS) return null;
+    const r = await timeout(chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: '1' }), 800);
+    return r.timedOut ? { unresponsive: true } : null;
+  }
+  let attached = false;
+  try {
+    const a = await timeout(chrome.debugger.attach({ tabId }, '1.3'), 2000);
+    if (a.timedOut || a.error) return null;
+    attached = true;
+    attachedTabs.add(tabId);
+    const responsive = await enablePage(tabId);
+    await sleep(200);
+    const info = dialogs.get(tabId);
+    if (info) return info;
+    return responsive ? null : { unresponsive: true };
+  } finally {
+    if (attached) {
+      attachedTabs.delete(tabId);
+      await timeout(chrome.debugger.detach({ tabId }), 1000);
+    }
+  }
+}
+
+// Espera a promessa; se ela demorar, confere se um diálogo travou a aba.
+async function guardDialog(tabId, promise) {
+  const settled = Promise.resolve(promise).then((value) => ({ value }), (error) => ({ error }));
+  const start = Date.now();
+  // Com o depurador conectado, olhar o diálogo é barato (o evento já chegou); sem ele, custa conectar.
+  const watched = () => attachedTabs.has(tabId);
+  let wait = watched() ? 250 : DIALOG_FIRST_CHECK_MS;
+  for (;;) {
+    const r = await Promise.race([settled, sleep(wait).then(() => null)]);
+    if (r) {
+      if (r.error) throw r.error;
+      return r.value;
+    }
+    const info = await probeDialog(tabId, Date.now() - start);
+    if (info) throw dialogError(info);
+    if (Date.now() - start > GUARD_MAX_MS) throw new Error('a página não respondeu a tempo');
+    wait = watched() ? 400 : DIALOG_RECHECK_MS;
+  }
 }
 
 
@@ -281,7 +405,9 @@ function keyInfo(ch) {
 }
 
 async function debugSend(tabId, method, params) {
-  return chrome.debugger.sendCommand({ tabId }, method, params || {});
+  const open = dialogs.get(tabId);
+  if (open) throw dialogError(open);
+  return guardDialog(tabId, chrome.debugger.sendCommand({ tabId }, method, params || {}));
 }
 
 async function dispatchKey(tabId, type, info, extra) {
@@ -393,6 +519,7 @@ async function dispatchText(tabId, text) {
 }
 
 async function attachDebugger(tabId) {
+  if (attachedTabs.has(tabId)) return;
   try {
     await chrome.debugger.attach({ tabId }, '1.3');
   } catch (err) {
@@ -404,6 +531,8 @@ async function attachDebugger(tabId) {
       throw err;
     }
   }
+  attachedTabs.add(tabId);
+  await enablePage(tabId);
 }
 
 async function focusTab(tabId) {
@@ -419,16 +548,29 @@ async function focusTab(tabId) {
   return tab;
 }
 
+// Se a ação abrir um diálogo, o depurador fica conectado até o diálogo fechar:
+// só a sessão que viu o diálogo abrir consegue responder a ele depois (ação dialog).
 async function withDebugger(tabId, fn) {
-  let attached = false;
-  try {
+  const owner = !attachedTabs.has(tabId);
+  if (owner) {
     await attachDebugger(tabId);
-    attached = true;
     await sleep(120);
-    return await fn();
+  }
+  try {
+    const value = await fn();
+    if (owner) {
+      await sleep(250); // diálogo aberto logo depois da ação (por exemplo, num setTimeout)
+      if (dialogs.has(tabId)) throw dialogError(dialogs.get(tabId));
+    }
+    return value;
   } finally {
-    if (attached) {
-      try { await chrome.debugger.detach({ tabId }); } catch (_e) { /* já desconectado */ }
+    if (owner) {
+      if (dialogs.has(tabId) && attachedTabs.has(tabId)) {
+        keptForDialog.add(tabId);
+      } else if (attachedTabs.has(tabId)) {
+        attachedTabs.delete(tabId);
+        await timeout(chrome.debugger.detach({ tabId }), 1000);
+      }
     }
   }
 }
@@ -774,8 +916,51 @@ async function typeInTab(cmd) {
   return withDebugger(tabId, async () => {
     if (clear) await clearWithKeyboard(tabId);
     await dispatchText(tabId, text);
-    return { id: cmd.id, ok: true, data: { typed: text.length, cleared: clear } };
+    await sleep(60);
+    const data = { typed: text.length, cleared: clear };
+    let check;
+    if (text.includes('\t')) {
+      check = { checked: false, reason: 'o texto tem Tab, o foco muda de campo' };
+    } else {
+      try {
+        check = await inject(tabId, verifyTypedInPage, [selector, text, clear]);
+      } catch (err) {
+        if (err && err.dialog) throw err;
+        check = { checked: false, reason: 'não deu para ler o campo depois de digitar' };
+      }
+    }
+    Object.assign(data, check || { checked: false });
+    if (data.checked && !data.verified) return { id: cmd.id, ok: false, error: 'o texto não entrou no campo', data };
+    if (!data.checked) data.verified = null;
+    return { id: cmd.id, ok: true, data };
   });
+}
+
+function verifyTypedInPage(selector, text, cleared) {
+  let el = null;
+  try { el = selector ? document.querySelector(selector) : document.activeElement; } catch (_e) { el = null; }
+  if (!el) return { checked: false, reason: 'campo não encontrado depois de digitar' };
+  const tag = (el.tagName || '').toLowerCase();
+  const type = tag === 'input' ? String(el.type || 'text').toLowerCase() : '';
+  let actual;
+  if (tag === 'input' || tag === 'textarea') actual = String(el.value ?? '');
+  else if (el.isContentEditable) actual = String(el.innerText || el.textContent || '');
+  else return { checked: false, reason: 'o foco não está num campo de texto' };
+  const norm = (s) => String(s).replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+  let expected = norm(text);
+  let got = norm(actual);
+  if (tag === 'input') expected = expected.split('\n').join('');
+  let verified;
+  if (el.isContentEditable) {
+    const squash = (s) => s.replace(/\s+/g, ' ').trim();
+    verified = squash(got).includes(squash(expected));
+  } else {
+    verified = cleared ? got === expected : got.includes(expected);
+  }
+  const out = { checked: true, verified, field: type || tag };
+  if (type === 'password') out.secret = true;
+  else if (!verified) out.actual = got.slice(0, 300);
+  return out;
 }
 
 async function mouseClickInTab(cmd) {
@@ -976,6 +1161,174 @@ async function waitForSelectorInTab(cmd) {
   }
 }
 
+// Sem accept: só informa se há diálogo. accept true/false responde ao diálogo (só quando o pedido mandar).
+async function dialogInTab(cmd) {
+  const tabId = requireTabId(cmd);
+  if (!tabId) return invalidTab(cmd);
+  if (cmd.accept === undefined) {
+    const info = await probeDialog(tabId);
+    if (info && info.unresponsive) return { id: cmd.id, ok: true, data: { open: null, unresponsive: true } };
+    return { id: cmd.id, ok: true, data: { open: Boolean(info), dialog: info || undefined } };
+  }
+  if (typeof cmd.accept !== 'boolean') return { id: cmd.id, ok: false, error: 'accept deve ser true ou false' };
+  return withDebugger(tabId, async () => {
+    await sleep(200);
+    // Com o diálogo aberto antes de conectar, o Chrome não manda os detalhes; responder funciona mesmo assim.
+    const info = dialogs.get(tabId) || { type: 'desconhecido' };
+    const params = { accept: cmd.accept };
+    if (cmd.promptText !== undefined) params.promptText = String(cmd.promptText);
+    const r = await timeout(chrome.debugger.sendCommand({ tabId }, 'Page.handleJavaScriptDialog', params), 3000);
+    if (r.timedOut) return { id: cmd.id, ok: false, error: 'o Chrome não respondeu ao fechar o diálogo' };
+    if (r.error) {
+      const msg = r.error.message || String(r.error);
+      if (/no dialog/i.test(msg)) {
+        const alive = await timeout(chrome.debugger.sendCommand({ tabId }, 'Runtime.evaluate', { expression: '1' }), 800);
+        if (alive.timedOut) {
+          return {
+            id: cmd.id,
+            ok: false,
+            error: 'a aba está travada, mas o diálogo abriu antes de o conector observar; o Chrome só deixa responder pela sessão que viu o diálogo abrir. Precisa fechar à mão',
+          };
+        }
+        return { id: cmd.id, ok: false, error: 'não há diálogo aberto nesta aba' };
+      }
+      return { id: cmd.id, ok: false, error: msg };
+    }
+    dialogs.delete(tabId);
+    return { id: cmd.id, ok: true, data: { handled: true, accepted: cmd.accept, dialog: info } };
+  });
+}
+
+// Os arquivos chegam da ponte já lidos do disco (nome, tipo e conteúdo em base64).
+async function uploadFilesInPage(selector, files) {
+  const el = document.querySelector(selector);
+  if (!el) return { found: false };
+  if (el.tagName !== 'INPUT' || String(el.type).toLowerCase() !== 'file') {
+    return { found: true, refused: 'o elemento não é um campo de arquivo (input type=file)' };
+  }
+  if (el.disabled) return { found: true, refused: 'campo de arquivo desabilitado' };
+  if (files.length > 1 && !el.multiple) return { found: true, refused: 'o campo aceita só um arquivo' };
+  const dt = new DataTransfer();
+  for (const f of files) {
+    const bin = atob(f.b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    dt.items.add(new File([bytes], f.name, { type: f.type || '', lastModified: f.lastModified || Date.now() }));
+  }
+  el.files = dt.files;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  const names = Array.from(el.files || []).map((f) => f.name);
+  const sizes = Array.from(el.files || []).map((f) => f.size);
+  const verified = names.length === files.length && files.every((f, i) => names[i] === f.name);
+  return { found: true, verified, names, sizes };
+}
+
+async function uploadInTab(cmd) {
+  const tabId = requireTabId(cmd);
+  const selector = String(cmd.selector || '');
+  if (!tabId || !selector) return { id: cmd.id, ok: false, error: 'tabId e selector são obrigatórios' };
+  const files = Array.isArray(cmd.files) ? cmd.files : [];
+  if (!files.length) return { id: cmd.id, ok: false, error: 'nenhum arquivo recebido da ponte' };
+  const data = await withDebugger(tabId, () => inject(tabId, uploadFilesInPage, [selector, files]));
+  if (!data || !data.found) return { id: cmd.id, ok: false, error: 'elemento não encontrado' };
+  if (data.refused) return { id: cmd.id, ok: false, error: data.refused };
+  if (!data.verified) return { id: cmd.id, ok: false, error: 'o arquivo não ficou no campo', data };
+  return { id: cmd.id, ok: true, data };
+}
+
+// Estado do campo de senha sem ler o valor: só se está preenchido e se o Chrome marcou como preenchido automaticamente.
+function passwordStateInPage(selector) {
+  let el = null;
+  try {
+    el = selector
+      ? document.querySelector(selector)
+      : Array.from(document.querySelectorAll('input[type="password"]')).find((e) => e.offsetParent !== null);
+  } catch (_e) { el = null; }
+  if (!el) return { found: false };
+  if (el.tagName !== 'INPUT' || String(el.type).toLowerCase() !== 'password') {
+    return { found: true, refused: 'o elemento não é um campo de senha' };
+  }
+  function autofilled(e) {
+    for (const sel of [':autofill', ':-webkit-autofill']) {
+      try { if (e.matches(sel)) return true; } catch (_e) { /* seletor não suportado */ }
+    }
+    return false;
+  }
+  const out = { found: true, filled: el.value.length > 0, autofilled: autofilled(el) };
+  const scope = el.form || document;
+  const user = Array.from(scope.querySelectorAll('input')).find((e) => {
+    const t = String(e.type || 'text').toLowerCase();
+    return (t === 'text' || t === 'email' || t === 'tel') && e.offsetParent !== null;
+  });
+  if (user) out.usernameFilled = user.value.length > 0;
+  if (!selector) {
+    out.selector = el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1
+      ? '#' + CSS.escape(el.id)
+      : (el.name ? 'input[type="password"][name="' + CSS.escape(el.name) + '"]' : 'input[type="password"]');
+  }
+  return out;
+}
+
+// Senha salva no Chrome: a extensão não tem acesso ao gerenciador de senhas.
+// Clica no campo como um usuário e, se o Chrome oferecer a senha salva, aceita a sugestão.
+// Enter só é enviado quando o Chrome já mostra a prévia da sugestão no campo; sem prévia, nada é enviado.
+async function passwordAutofillInTab(cmd) {
+  const tabId = requireTabId(cmd);
+  if (!tabId) return invalidTab(cmd);
+  const tab = await chrome.tabs.get(tabId);
+  if (!/^https?:\/\//i.test(tab.url || '')) return { id: cmd.id, ok: false, error: 'só funciona em páginas http ou https' };
+  let selector = cmd.selector ? String(cmd.selector) : '';
+  const first = await inject(tabId, passwordStateInPage, [selector]);
+  if (!first || !first.found) return { id: cmd.id, ok: false, error: 'campo de senha não encontrado' };
+  if (first.refused) return { id: cmd.id, ok: false, error: first.refused };
+  if (!selector) selector = first.selector;
+  const site = new URL(tab.url).origin;
+  if (first.filled) {
+    return { id: cmd.id, ok: true, data: { site, filled: true, alreadyFilled: true, autofilled: first.autofilled, usernameFilled: first.usernameFilled } };
+  }
+
+  await focusTab(tabId);
+  await sleep(120);
+  const point = await inject(tabId, locateClickPoint, [selector]);
+  if (!point || !point.found) return { id: cmd.id, ok: false, error: 'campo de senha não encontrado' };
+
+  return withDebugger(tabId, async () => {
+    await dispatchMouse(tabId, 'mouseMoved', point.x, point.y, { button: 'none' });
+    await dispatchMouse(tabId, 'mousePressed', point.x, point.y, { button: 'left', buttons: 1 });
+    await dispatchMouse(tabId, 'mouseReleased', point.x, point.y, { button: 'left', buttons: 0 });
+    await sleep(700);
+    let state = await inject(tabId, passwordStateInPage, [selector]);
+    if (state.filled) {
+      return { id: cmd.id, ok: true, data: { site, filled: true, autofilled: state.autofilled, usernameFilled: state.usernameFilled, method: 'clique' } };
+    }
+    const down = { key: 'ArrowDown', code: 'ArrowDown', vk: 40 };
+    await dispatchKey(tabId, 'rawKeyDown', down);
+    await dispatchKey(tabId, 'keyUp', down);
+    await sleep(400);
+    state = await inject(tabId, passwordStateInPage, [selector]);
+    if (!state.autofilled && !state.filled) {
+      return {
+        id: cmd.id,
+        ok: false,
+        error: 'o Chrome não ofereceu senha salva para este campo',
+        data: { site, filled: false },
+      };
+    }
+    if (!state.filled) {
+      const enter = { key: 'Enter', code: 'Enter', vk: 13 };
+      await dispatchKey(tabId, 'rawKeyDown', enter);
+      await dispatchKey(tabId, 'keyUp', enter);
+      await sleep(500);
+      state = await inject(tabId, passwordStateInPage, [selector]);
+    }
+    if (!state.filled) {
+      return { id: cmd.id, ok: false, error: 'a sugestão do Chrome apareceu, mas o campo não ficou preenchido', data: { site, filled: false } };
+    }
+    return { id: cmd.id, ok: true, data: { site, filled: true, autofilled: state.autofilled, usernameFilled: state.usernameFilled, method: 'sugestão do Chrome' } };
+  });
+}
+
 const MAX_BATCH_STEPS = 50;
 const MAX_BATCH_MS = 280_000; // abaixo dos 300 s que a ponte espera por um lote
 
@@ -1075,7 +1428,7 @@ async function runCommand(cmd) {
       const tabId = requireTabId(cmd);
       const selector = String(cmd.selector || '');
       if (!tabId || !selector) return { id: cmd.id, ok: false, error: 'tabId e selector são obrigatórios' };
-      const data = await inject(tabId, clickInPage, [selector]);
+      const data = await withDebugger(tabId, () => inject(tabId, clickInPage, [selector]));
       if (!data || !data.found) return { id: cmd.id, ok: false, error: 'elemento não encontrado' };
       return { id: cmd.id, ok: true, data };
     }
@@ -1084,8 +1437,10 @@ async function runCommand(cmd) {
       const tabId = requireTabId(cmd);
       const selector = String(cmd.selector || '');
       if (!tabId || !selector) return { id: cmd.id, ok: false, error: 'tabId e selector são obrigatórios' };
-      const data = await inject(tabId, fillInPage, [selector, String(cmd.value ?? '')]);
+      const data = await withDebugger(tabId, () => inject(tabId, fillInPage, [selector, String(cmd.value ?? '')]));
       if (!data || !data.found) return { id: cmd.id, ok: false, error: 'elemento não encontrado' };
+      if (data.refused) return { id: cmd.id, ok: false, error: data.refused, data };
+      if (!data.verified) return { id: cmd.id, ok: false, error: 'o texto não ficou no campo', data };
       return { id: cmd.id, ok: true, data };
     }
 
@@ -1220,12 +1575,24 @@ async function runCommand(cmd) {
       return await runBatch(cmd);
     }
 
+    if (action === 'dialog') {
+      return await dialogInTab(cmd);
+    }
+
+    if (action === 'upload') {
+      return await uploadInTab(cmd);
+    }
+
+    if (action === 'password_autofill') {
+      return await passwordAutofillInTab(cmd);
+    }
+
     if (action === 'select_option') {
       const tabId = requireTabId(cmd);
       const selector = String(cmd.selector || '');
       if (!tabId || !selector) return { id: cmd.id, ok: false, error: 'tabId e selector são obrigatórios' };
       const value = cmd.value !== undefined ? cmd.value : cmd.option;
-      const data = await inject(tabId, selectOptionInPage, [selector, value]);
+      const data = await withDebugger(tabId, () => inject(tabId, selectOptionInPage, [selector, value]));
       if (!data || !data.found) return { id: cmd.id, ok: false, error: 'elemento não encontrado' };
       if (!data.selected) return { id: cmd.id, ok: false, error: data.error || 'opção não encontrada' };
       return { id: cmd.id, ok: true, data };
@@ -1234,6 +1601,7 @@ async function runCommand(cmd) {
     return { id: cmd.id, ok: false, error: 'ação desconhecida' };
   } catch (err) {
     const message = err && err.message ? err.message : String(err);
+    if (err && err.dialog) return { id: cmd.id, ok: false, error: message, data: { dialog: err.dialog } };
     return { id: cmd.id, ok: false, error: message };
   }
 }
