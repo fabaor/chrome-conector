@@ -167,6 +167,20 @@ All of them take the tab's `tabId`, except `list_tabs` and `open_url`. JSON exam
 
 There is no action to read cookies.
 
+**Numbered clicks**
+
+When a button or link has no easy selector, ask for a screenshot with the clickable elements numbered, read the number and click by it.
+
+```json
+{"action":"numbered_screenshot","tabId":123}
+{"action":"click_number","tabId":123,"number":7}
+{"action":"click_number","tabId":123,"number":7,"doubleClick":true}
+{"action":"click_number","tabId":123,"number":4,"focus":true}
+```
+
+`numbered_screenshot` finds the clickable elements visible in the part of the page on screen (buttons, links, fields, selects, interactive `[role]`, `contenteditable`, elements with `onclick` or `cursor: pointer`), including same-origin iframes and open shadow DOM. It skips what is hidden, disabled, off screen, covered by another element or duplicated. It draws numbered yellow badges (`1`, `2`, `3`…) in reading order, takes a PNG screenshot of the tab and removes the badges right away, even on error. It returns `dataUrl` (the numbered screenshot) and `elements`, a list with `number`, `tag`, `role`, `text`, `cx`, `cy` (center, in CSS pixels of the tab) and `rect`. The map is kept per tab. At most 150 numbers.
+
+`click_number` clicks the center of item `number` from the latest numbered screenshot of that tab, with a real mouse click. `doubleClick:true` double-clicks; `focus:true` only focuses the element, without clicking. It fails with a clear error if there is no `numbered_screenshot` for the tab yet, if the number does not exist, or if the page changed or scrolled since the screenshot (take a new numbered screenshot then). Changing only the `#` part of the address does not invalidate the map.
 **Batch of actions (`batch`) and waiting for an element (`wait_for`)**
 
 `batch` runs several steps in **a single request**, in order. Each step is a normal command. A step without `tabId` uses the tab from the previous step; after `open_url`, the following steps use the new tab. `open_url`, `navigate` and `reload` wait for the page to load before the next step.
@@ -190,6 +204,27 @@ The response contains `data.results`, one item per executed step, with `step` (i
 ```json
 {"action":"wait_for","tabId":123,"selector":".resultado","timeoutMs":8000}
 ```
+
+**Recipes: teach by doing (record and replay)**
+
+You do a task once in Chrome and the connector records the steps as a named recipe. Later, just ask it to replay.
+
+```json
+{"action":"record_start","name":"meu-fluxo"}
+{"action":"record_status"}
+{"action":"record_stop"}
+{"action":"recipe_list"}
+{"action":"recipe_run","name":"meu-fluxo","vars":{"senha":"..."}}
+{"action":"recipe_delete","name":"meu-fluxo"}
+```
+
+1. `record_start` starts recording on the active tab (or the given `tabId`). The name only accepts lowercase letters, digits, `-` and `_`. A pill `● Gravando: meu-fluxo [Parar]` appears in the top-right corner of the page.
+2. Do the task normally: clicks, fields, selects, Enter and links that change the page. Recording continues on the new page of the same tab.
+3. To finish, click **Parar** on the pill or send `record_stop`. The recipe is saved to `~/.chrome-conector/receitas/<name>.json`.
+
+Recorded steps are `click`, `fill` (one per field, with the final value), `select`, `press` (Enter) and `navigate`. Each one stores `id`, `name`, `aria-label`, `placeholder`, selector, text and position, so the element can be found again. **A password field is never saved with its real value:** it becomes `{{senha}}` with `isPassword: true`.
+
+`recipe_run` replays the recipe on the active tab (or the given `tabId`). Options: `navigate: true` first opens the address where recording started; `stepDelayMs` is the pause between steps (default 300); `vars` replaces `{{key}}` markers. If a variable such as `{{senha}}` is missing, nothing runs and the error says which one is missing. The response has a step-by-step report (`report`, where `by` says how the element was found) and stops at the first failing step. `recipe_list` lists saved recipes and `recipe_delete` deletes one.
 
 ## What's new in version 0.5.0
 
@@ -227,6 +262,15 @@ A dialog freezes the tab. During `click`, `fill`, `select_option`, `upload`, `ty
 ```
 
 The bridge reads the file from the Mac disk (absolute path, or starting with `~/`), up to 10 MB per command. The extension puts the file in the field and checks the names (`names`, `sizes`). This only chooses the file. Submitting the form is a separate step. It also works inside `batch`.
+
+There is also `upload_file`, which picks the file straight from its path, without the bridge reading its contents (good for large files):
+
+```json
+{"action":"upload_file","tabId":123,"files":["/Users/you/Downloads/exame.pdf"]}
+{"action":"upload_file","tabId":123,"filePath":"/Users/you/Downloads/exame.pdf","accept":"pdf"}
+```
+
+`files` (or `filePath`) must be the absolute path of the file on the Mac. Without `selector`, it looks for the page's `input[type="file"]` fields and uses the last one; `selector` picks a specific field. With several fields, `accept` helps choose: `image` (or `photo`, `foto`) prefers the field that accepts images, and `document` (or `pdf`, `doc`) prefers the one that accepts PDF or documents. The response has `matchedInputs` (how many fields it found) and `chosenAccept`. If the site only creates the field after clicking Attach, click it first. Like `upload`, this only picks the file; submitting the form is a separate step.
 
 **Password saved in Chrome**
 

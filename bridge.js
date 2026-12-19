@@ -123,6 +123,103 @@ function readBody(req) {
   });
 }
 
+
+// Receitas ("ensinar fazendo"): um arquivo JSON por receita em ~/.chrome-conector/receitas/.
+const RECIPES_DIR = path.join(HOME, 'receitas');
+const SLUG_RE = /^[a-z0-9_-]{1,80}$/;
+
+function recipeSlug(name) {
+  const slug = String(name ?? '').trim();
+  return SLUG_RE.test(slug) ? slug : null;
+}
+
+function recipePath(name) {
+  const slug = recipeSlug(name);
+  if (!slug) throw new Error('nome de receita inválido: use só letras minúsculas, números, - e _');
+  return path.join(RECIPES_DIR, slug + '.json');
+}
+
+// Última defesa: campo de senha nunca fica gravado com o valor real.
+function scrubPasswords(steps) {
+  return (Array.isArray(steps) ? steps : []).map((st) => {
+    if (st && typeof st === 'object' && (st.isPassword || (st.target && st.target.type === 'password'))) {
+      return { ...st, value: '{{senha}}', isPassword: true };
+    }
+    return st;
+  });
+}
+
+function saveRecipe(recipe) {
+  const file = recipePath(recipe && recipe.name);
+  const slug = path.basename(file, '.json');
+  const steps = scrubPasswords(recipe.steps);
+  const out = {
+    name: slug,
+    startUrl: String(recipe.startUrl || ''),
+    updatedAt: new Date().toISOString(),
+    steps,
+  };
+  fs.mkdirSync(RECIPES_DIR, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, JSON.stringify(out, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+  return { name: slug, path: file, stepsCount: steps.length };
+}
+
+function readRecipe(name) {
+  const file = recipePath(name);
+  if (!fs.existsSync(file)) throw new Error('receita não encontrada: ' + recipeSlug(name));
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function handleRecipeDisk(action, body) {
+  if (action === 'recipe_list') {
+    let files = [];
+    try { files = fs.readdirSync(RECIPES_DIR).filter((f) => f.endsWith('.json')); } catch { files = []; }
+    const recipes = [];
+    for (const f of files.sort()) {
+      const slug = f.slice(0, -5);
+      if (!recipeSlug(slug)) continue;
+      try {
+        const r = JSON.parse(fs.readFileSync(path.join(RECIPES_DIR, f), 'utf8'));
+        recipes.push({
+          name: slug,
+          stepsCount: Array.isArray(r.steps) ? r.steps.length : 0,
+          startUrl: r.startUrl || '',
+          updatedAt: r.updatedAt || '',
+        });
+      } catch { /* arquivo estragado: ignora */ }
+    }
+    return { recipes };
+  }
+  if (action === 'recipe_get') {
+    return readRecipe(body.name);
+  }
+  // recipe_delete
+  const file = recipePath(body.name);
+  if (!fs.existsSync(file)) throw new Error('receita não encontrada: ' + recipeSlug(body.name));
+  fs.unlinkSync(file);
+  return { name: recipeSlug(body.name), deleted: true };
+}
+
+// A pílula "Parar" da página encerra a gravação sem comando pendente; a extensão manda a receita por aqui.
+async function handleRecipeSave(req, res) {
+  if (!authorized(req)) {
+    sendJson(res, 401, { ok: false, error: 'token inválido' });
+    return;
+  }
+  let body;
+  try {
+    body = JSON.parse(await readBody(req) || '{}');
+  } catch {
+    sendJson(res, 400, { ok: false, error: 'JSON inválido' });
+    return;
+  }
+  try {
+    sendJson(res, 200, { ok: true, ...saveRecipe(body) });
+  } catch (err) {
+    sendJson(res, 400, { ok: false, error: err.message });
+  }
+}
+
 const token = loadOrCreateToken();
 
 /** @type {null | { id: string, message: object, sent: boolean, resolve: Function, reject: Function, timer: NodeJS.Timeout }} */
@@ -222,12 +319,35 @@ async function handleCmd(req, res) {
     return;
   }
   const action = body && body.action;
+  // Receitas: estas ações são só de disco e a ponte responde sozinha.
+  if (['recipe_list', 'recipe_get', 'recipe_delete'].includes(action)) {
+    try {
+      sendJson(res, 200, { id: null, ok: true, data: handleRecipeDisk(action, body) });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+    }
+    return;
+  }
+  if (action === 'recipe_run') {
+    try {
+      body.recipe = readRecipe(body.name);
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: err.message });
+      return;
+    }
+  }
+  if (action === 'record_start' && !recipeSlug(body.name)) {
+    sendJson(res, 400, { ok: false, error: 'nome de receita inválido: use só letras minúsculas, números, - e _' });
+    return;
+  }
+
   const allowed = [
     'list_tabs', 'open_url', 'read_page', 'click', 'fill', 'screenshot', 'wait', 'type',
     'mouse_click', 'mouse_move', 'scroll', 'drag', 'press_key',
     'switch_tab', 'activate_tab', 'close_tab', 'navigate', 'back', 'forward', 'reload',
     'get_html', 'eval', 'select_option', 'wait_for', 'batch',
-    'upload', 'dialog', 'password_autofill',
+    'upload', 'upload_file', 'dialog', 'password_autofill', 'numbered_screenshot', 'click_number',
+    'record_start', 'record_stop', 'record_status', 'recipe_run',
   ];
   if (!allowed.includes(action)) {
     sendJson(res, 400, { ok: false, error: 'ação inválida' });
@@ -240,7 +360,8 @@ async function handleCmd(req, res) {
     'x', 'y', 'fromX', 'fromY', 'toX', 'toY', 'fromSelector', 'toSelector',
     'button', 'clickCount', 'modifiers', 'deltaX', 'deltaY', 'key',
     'expression', 'code', 'js', 'full', 'option', 'commands', 'steps',
-    'timeoutMs', 'stopOnError', 'accept', 'promptText',
+    'timeoutMs', 'stopOnError', 'accept', 'promptText', 'number', 'doubleClick', 'focus',
+    'name', 'navigate', 'vars', 'stepDelayMs', 'recipe', 'files', 'filePath',
   ];
   for (const key of pass) {
     if (body[key] !== undefined) message[key] = body[key];
@@ -266,10 +387,21 @@ async function handleCmd(req, res) {
     const timer = setTimeout(() => {
       if (current && current.id === id) current = null;
       resolve(null);
-    }, action === 'batch' ? BATCH_TIMEOUT_MS : CMD_TIMEOUT_MS);
+    }, (action === 'batch' || action === 'recipe_run') ? BATCH_TIMEOUT_MS : CMD_TIMEOUT_MS);
     current = { id, message, sent: false, resolve, reject, timer };
     flushCommand();
   });
+
+  // record_stop: a extensão devolve a receita e a ponte grava o arquivo.
+  if (result.ok && action === 'record_stop' && result.data && result.data.recipe) {
+    try {
+      const saved = saveRecipe(result.data.recipe);
+      result.data = { ...saved, steps: result.data.recipe.steps };
+    } catch (err) {
+      sendJson(res, 500, { ok: false, error: err.message });
+      return;
+    }
+  }
 
   if (!result) {
     sendJson(res, 504, { ok: false, error: 'tempo esgotado esperando a extensão (está ligada?)' });
@@ -319,6 +451,7 @@ const server = http.createServer(async (req, res) => {
     if (route === 'GET /next') return handleNext(req, res);
     if (route === 'POST /result') return await handleResult(req, res);
     if (route === 'POST /cmd') return await handleCmd(req, res);
+    if (route === 'POST /recipe') return await handleRecipeSave(req, res);
     if (route === 'GET /status') return handleStatus(req, res);
     if (route === 'GET /') {
       sendJson(res, 200, { ok: true, name: 'chrome-conector', version: VERSION });
