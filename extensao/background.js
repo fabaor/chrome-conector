@@ -541,29 +541,97 @@ async function attachDebugger(tabId) {
 
 async function focusTab(tabId) {
   const tab = await chrome.tabs.get(tabId);
-  await chrome.tabs.update(tabId, { active: true });
+  let switched = false;
+  if (!tab.active) {
+    await chrome.tabs.update(tabId, { active: true });
+    switched = true;
+  }
   if (tab.windowId) {
     try {
-      await chrome.windows.update(tab.windowId, { focused: true });
+      const win = await chrome.windows.get(tab.windowId);
+      if (!win.focused) {
+        await chrome.windows.update(tab.windowId, { focused: true });
+        switched = true;
+      }
     } catch (_e) {
       // sem permissão ou já focada
     }
   }
+  tab.switched = switched;
   return tab;
+}
+
+// Espera a página pintar 2 quadros (em vez de um sleep fixo); se a página não pintar, segue após maxMs.
+async function waitPainted(tabId, maxMs) {
+  await Promise.race([
+    inject(tabId, () => new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+      setTimeout(() => resolve(false), 150);
+    })).catch(() => null),
+    sleep(maxMs),
+  ]);
+}
+
+// Mais rápido, capturas seguidas podem bater na cota do Chrome (MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND); espera e tenta de novo.
+async function captureVisible(windowId, opts) {
+  for (let i = 0; ; i += 1) {
+    try {
+      return await chrome.tabs.captureVisibleTab(windowId, opts);
+    } catch (err) {
+      if (i >= 4 || !/MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/.test(String(err && err.message || err))) throw err;
+      await sleep(300 + i * 200);
+    }
+  }
+}
+
+const STATE_TEXT_LIMIT = 2000;
+const STATE_ACTIONS = new Set(['click', 'click_number', 'fill', 'select_option', 'batch']);
+
+function stateInPage(limit) {
+  const text = String((document.body && document.body.innerText) || '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+  return { url: location.href, title: document.title || '', text: text.slice(0, limit), truncated: text.length > limit };
+}
+
+// includeState: true devolve url, título e o começo do texto visível na mesma resposta da ação.
+async function withState(cmd, result) {
+  if (cmd.includeState !== true || !result || !STATE_ACTIONS.has(cmd.action)) return result;
+  let tabId = requireTabId(cmd);
+  if (cmd.action === 'batch') {
+    const rs = result.data && Array.isArray(result.data.results) ? result.data.results : [];
+    for (const e of rs) {
+      if (e.action === 'close_tab') continue;
+      if (e.data && Number(e.data.tabId)) tabId = Number(e.data.tabId);
+    }
+    if (!tabId) {
+      const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      tabId = active ? active.id : 0;
+    }
+  }
+  if (!tabId) return result;
+  let state;
+  try {
+    state = await inject(tabId, stateInPage, [STATE_TEXT_LIMIT]);
+  } catch (err) {
+    state = { error: 'não consegui ler o estado da página: ' + (err && err.message ? err.message : String(err)) };
+  }
+  if (result.data && typeof result.data === 'object' && !Array.isArray(result.data)) result.data = { ...result.data, state };
+  else result.data = { result: result.data, state };
+  return result;
 }
 
 // Se a ação abrir um diálogo, o depurador fica conectado até o diálogo fechar:
 // só a sessão que viu o diálogo abrir consegue responder a ele depois (ação dialog).
-async function withDebugger(tabId, fn) {
+async function withDebugger(tabId, fn, opts) {
+  const readOnly = Boolean(opts && opts.readOnly);
   const owner = !attachedTabs.has(tabId);
   if (owner) {
     await attachDebugger(tabId);
-    await sleep(120);
+    if (!readOnly) await sleep(120);
   }
   try {
     const value = await fn();
     if (owner) {
-      await sleep(250); // diálogo aberto logo depois da ação (por exemplo, num setTimeout)
+      if (!readOnly) await sleep(250); // diálogo aberto logo depois da ação (por exemplo, num setTimeout)
       if (dialogs.has(tabId)) throw dialogError(dialogs.get(tabId));
     }
     return value;
@@ -1413,12 +1481,14 @@ async function numberedScreenshotTab(cmd) {
   const tabId = requireTabId(cmd);
   if (!tabId) return invalidTab(cmd);
   const tab = await focusTab(tabId);
-  await sleep(200);
+  if (tab.switched) await sleep(200);
   let map;
   try {
     map = await inject(tabId, marksInPage, [true, MARKS_OVERLAY_ID, MARKS_MAX, MARKS_ATTR]);
-    await sleep(80); // tempo para o overlay ser pintado
-    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    await waitPainted(tabId, 80); // tempo para o overlay ser pintado (2 quadros)
+    const png = cmd.format === 'png';
+    const quality = Math.max(1, Math.min(100, Number(cmd.quality) || 80));
+    const dataUrl = await captureVisible(tab.windowId, png ? { format: 'png' } : { format: 'jpeg', quality });
     map.tabId = tabId;
     await saveNumberMap(tabId, map);
     return {
@@ -1426,7 +1496,7 @@ async function numberedScreenshotTab(cmd) {
       ok: true,
       data: {
         dataUrl,
-        mime: 'image/png',
+        mime: png ? 'image/png' : 'image/jpeg',
         tabId,
         count: map.elements.length,
         truncated: map.total > map.elements.length,
@@ -1595,7 +1665,7 @@ async function screenshotTab(cmd) {
   const tabId = requireTabId(cmd);
   if (!tabId) return invalidTab(cmd);
   const tab = await focusTab(tabId);
-  await sleep(200);
+  if (tab.switched) await sleep(200);
   if (cmd.full) {
     const shot = await withDebugger(tabId, async () => {
       try {
@@ -1607,7 +1677,7 @@ async function screenshotTab(cmd) {
         captureBeyondViewport: true,
         fromSurface: true,
       });
-    });
+    }, { readOnly: true });
     if (!shot || !shot.data) throw new Error('falha ao capturar a página inteira');
     return {
       id: cmd.id,
@@ -1615,7 +1685,7 @@ async function screenshotTab(cmd) {
       data: { dataUrl: `data:image/jpeg;base64,${shot.data}`, mime: 'image/jpeg', full: true },
     };
   }
-  const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 80 });
+  const dataUrl = await captureVisible(tab.windowId, { format: 'jpeg', quality: 80 });
   return { id: cmd.id, ok: true, data: { dataUrl, mime: 'image/jpeg', full: false } };
 }
 
@@ -2838,6 +2908,15 @@ async function fetchNext(token, signal) {
   return JSON.parse(text);
 }
 
+async function runCommandWithState(cmd) {
+  const result = await runCommand(cmd);
+  try {
+    return await withState(cmd, result);
+  } catch (_e) {
+    return result;
+  }
+}
+
 async function pollLoop(generation) {
   while (generation === pollGeneration) {
     const { enabled, token } = await getState();
@@ -2856,7 +2935,7 @@ async function pollLoop(generation) {
       if (cmd && cmd.id && cmd.action) {
         const still = await getState();
         if (!still.enabled || generation !== pollGeneration) return;
-        const result = await runCommand(cmd);
+        const result = await runCommandWithState(cmd);
         if (generation !== pollGeneration) return;
         await postResult(token, result);
       }

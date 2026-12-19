@@ -362,6 +362,7 @@ async function handleCmd(req, res) {
     'expression', 'code', 'js', 'full', 'option', 'commands', 'steps',
     'timeoutMs', 'stopOnError', 'accept', 'promptText', 'number', 'doubleClick', 'focus',
     'name', 'navigate', 'vars', 'stepDelayMs', 'recipe', 'files', 'filePath',
+    'includeState', 'format', 'quality',
   ];
   for (const key of pass) {
     if (body[key] !== undefined) message[key] = body[key];
