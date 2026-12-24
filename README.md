@@ -308,6 +308,63 @@ The extension asks for the minimum it needs to work, but its reach is broad on p
 - **windows** — focus the window of the tab the agent is going to act on
 - **Access to all sites (`<all_urls>`)** — required to act on any open page and to talk to the bridge on `127.0.0.1`. Without it, the connector would only work on one fixed site
 
+## Compact text map (no image)
+
+```json
+{"action":"compact_map","tabId":123}
+{"action":"compact_map","tabId":123,"format":"text"}
+{"action":"mapa_compacto","tabId":123,"format":"json","summaryChars":0}
+```
+
+Returns the page as short text: URL, title, number of elements, headings (h1 to h3), a summary of the visible text (up to 300 characters; `summaryChars` changes the limit, 0 turns it off) and one line per clickable or fillable element on screen. It takes no screenshot and draws nothing on the page.
+
+```
+URL: https://example.com/
+Título: Example Domain
+Elementos: 1
+Títulos: Example Domain
+Texto: Example Domain / This domain is for use in illustrative examples...
+[1] link "Learn more" (/)
+```
+
+- **The numbers are the same as `numbered_screenshot`.** `compact_map` uses the same search and the same order as the numbered screenshot and stores the same map for the tab. So any `[N]` in the list can go straight to `click_number` (`{"action":"click_number","tabId":123,"number":N}`) without taking a screenshot first. To fill a field, use `click_number` with `"focus":true` on the field's number and then `type`.
+- The same rules as the numbered screenshot apply: only elements visible on screen, at most 150. The header says how many clickable elements are off screen; scroll and run it again. If the page changes or scrolls after the map, `click_number` asks for a new map.
+- A password field never shows its value: it appears as `valor="[oculto]"`.
+- `format`: `both` (default: `text` + `elements` list in JSON), `text` (only the string ready for a prompt) or `json` (only structured data). `mapa_compacto` is an alias of `compact_map`.
+- Without `tabId`, it uses the active tab of the last focused window. It works inside `batch`.
+
+## Dynamic Island and panic button of mac-conector
+
+The bridge integrates on its own with the Dynamic Island of `mac-conector`, with no configuration. If the Island is not installed, nothing changes.
+
+**Single panic switch.** Before sending any command to the extension, the bridge checks whether `~/.mac-conector/panic` exists (created by the Island's Stop button, the ⌘⇧. shortcut or `mac-ilha panic`). If it exists, the command does not go to Chrome and the response is HTTP 423:
+
+```json
+{"id":null,"ok":false,"panic":true,"error":"Pausado pelo botão de pânico no Mac. Use retomar na Ilha ou ⌘⇧. para continuar."}
+```
+
+If panic turns on while the command is still waiting for the extension to pick it up, it is also cancelled before delivery. A command that already reached the extension, including a running `batch` or recipe, finishes the steps it already started; later commands are blocked. After `mac-ilha resume` (or Resume / ⌘⇧.), everything works normally again.
+
+**Island and daily log.** Each command notifies the Island through the socket `~/.mac-conector/ilha.sock`: at the start it sends `show` with `status: "running"` (the Island appears with the robot name and the action), and at the end it sends `log` with `ok` or `error`. A command blocked by panic becomes `show` with `status: "blocked"`. Each notification waits at most 50 ms; if the Island does not answer, the bridge itself writes the line to the daily log `~/.mac-conector/logs/YYYY-MM-DD.jsonl`, in the same format (`timestamp`, `bot`, `action`, `status`). An Island failure never breaks the command or delays it beyond that.
+
+**Robot name.** It comes from the `"bot"` field of the command JSON (e.g. `{"action":"list_tabs","bot":"Programador"}`); if missing, from `MAC_CONECTOR_BOT`; if neither exists, it shows `Chrome`.
+
+**Privacy.** The log stores only short descriptions, such as `Chrome · Lendo mapa compacto`, `Chrome · Clicando em [3]`, `Chrome · Abrindo aba`, `Chrome · Executando lote (4 ações)`. Typed text, field values, URLs, selectors and code never go to the log.
+
+## Shadow DOM and iframes in the numbers
+
+`numbered_screenshot`, `compact_map` and `click_number` also see:
+
+- **Open Shadow DOM, including nested** (shadow inside shadow). Closed Shadow DOM (`mode: "closed"`) cannot be read by extensions and is left out.
+- **Same-origin iframes**, including nested ones and iframes inside shadow. The position is added to the parent iframe's position and respects the iframe clipping, so the badge and the click land in the right place.
+- An element placed in a `<slot>` stays in the page DOM and appears only once.
+
+In the `compact_map` text, elements inside shadow get `[shadow]` at the end of the line, and iframe elements get `[iframe]`. The numbers stay the same between `compact_map` and `numbered_screenshot`.
+
+**Cross-origin iframes** are not read: their content is not listed. The `compact_map` header reports how many are on screen (`iframes cross-origin: N (conteúdo não listado)`), and the JSON has `crossOriginIframes`. To act inside them, use `mouse_click` with `x`,`y`.
+
+`click_number` with `"focus": true` focuses the marked element itself, even inside shadow or an iframe. Then `type` checks the field that is actually focused, also inside shadow or an iframe. A password field is still always `valor="[oculto]"`, inside or outside shadow and iframes.
+
 ## License
 
 [MIT](LICENSE) — Copyright (c) 2026 Fabio Rieger.

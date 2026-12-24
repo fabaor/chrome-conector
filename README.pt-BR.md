@@ -308,6 +308,64 @@ A extensão pede o mínimo para funcionar, mas o alcance é grande de propósito
 - **windows** — focar a janela da aba em que o agente vai agir
 - **Acesso a todos os sites (`<all_urls>`)** — necessário para agir em qualquer página aberta e para falar com a ponte em `127.0.0.1`. Sem isso, o conector só funcionaria em um site fixo
 
+## Mapa compacto em texto (sem imagem)
+
+```json
+{"action":"compact_map","tabId":123}
+{"action":"compact_map","tabId":123,"format":"text"}
+{"action":"mapa_compacto","tabId":123,"format":"json","summaryChars":0}
+```
+
+Devolve a página como texto curto: URL, título, quantidade de elementos, títulos (h1 a h3), um resumo do texto visível (até 300 caracteres; `summaryChars` muda o limite, 0 desliga) e uma linha por elemento clicável ou preenchível que está na tela. Não tira print nem desenha nada na página.
+
+```
+URL: https://example.com/
+Título: Example Domain
+Elementos: 1
+Títulos: Example Domain
+Texto: Example Domain / This domain is for use in illustrative examples...
+[1] link "Learn more" (/)
+```
+
+- **Os números são os mesmos do `numbered_screenshot`.** O `compact_map` usa a mesma busca e a mesma ordem do print numerado e grava o mesmo mapa da aba. Por isso qualquer `[N]` da lista pode ir direto para `click_number` (`{"action":"click_number","tabId":123,"number":N}`), sem tirar print antes. Para preencher um campo, use `click_number` com `"focus":true` no número do campo e depois `type`.
+- Valem as mesmas regras do print numerado: só entram elementos visíveis na tela, no máximo 150. O cabeçalho diz quantos clicáveis estão fora da tela; role a página e rode de novo. Se a página mudar ou rolar depois do mapa, o `click_number` avisa para gerar o mapa de novo.
+- Campo de senha nunca mostra o valor: aparece `valor="[oculto]"`.
+- `format`: `both` (padrão: `text` + lista `elements` em JSON), `text` (só a string pronta para o prompt) ou `json` (só os dados estruturados). `mapa_compacto` é apelido de `compact_map`.
+- Sem `tabId`, usa a aba ativa da última janela em foco. Funciona dentro de `batch`.
+
+## Ilha Dinâmica e botão de pânico do mac-conector
+
+A ponte se integra sozinha à Ilha Dinâmica do `mac-conector`, sem configuração. Se a Ilha não estiver instalada, nada muda.
+
+**Pânico único.** Antes de mandar qualquer comando para a extensão, a ponte vê se existe `~/.mac-conector/panic` (criado pelo botão Parar da Ilha, pelo atalho ⌘⇧. ou por `mac-ilha panic`). Se existir, o comando não vai para o Chrome e a resposta é HTTP 423:
+
+```json
+{"id":null,"ok":false,"panic":true,"error":"Pausado pelo botão de pânico no Mac. Use retomar na Ilha ou ⌘⇧. para continuar."}
+```
+
+Se o pânico ligar enquanto o comando ainda espera a extensão buscar, ele também é cancelado antes de ser entregue. Um comando que já chegou à extensão, inclusive um `batch` ou receita em andamento, termina os passos que já começou; os comandos seguintes ficam bloqueados. Depois de `mac-ilha resume` (ou Retomar / ⌘⇧.), tudo volta ao normal.
+
+**Ilha e log diário.** Cada comando avisa a Ilha pelo socket `~/.mac-conector/ilha.sock`: no início manda `show` com `status: "running"` (a Ilha aparece com o nome do robô e a ação), e no fim manda `log` com `ok` ou `error`. Comando bloqueado pelo pânico vira `show` com `status: "blocked"`. Cada aviso espera no máximo 50 ms; se a Ilha não responder, a própria ponte grava a linha no log diário `~/.mac-conector/logs/AAAA-MM-DD.jsonl`, no mesmo formato (`timestamp`, `bot`, `action`, `status`). Falha da Ilha nunca derruba nem atrasa o comando além disso.
+
+**Nome do robô.** Vem do campo `"bot"` do JSON do comando (ex.: `{"action":"list_tabs","bot":"Programador"}`); se não vier, de `MAC_CONECTOR_BOT`; se não houver nenhum, aparece `Chrome`.
+
+**Privacidade.** O log guarda só descrições curtas, como `Chrome · Lendo mapa compacto`, `Chrome · Clicando em [3]`, `Chrome · Abrindo aba`, `Chrome · Executando lote (4 ações)`. Texto digitado, valores de campos, URLs, seletores e código nunca vão para o log.
+
+
+## Shadow DOM e iframes nos números
+
+O `numbered_screenshot`, o `compact_map` e o `click_number` enxergam também:
+
+- **Shadow DOM aberto, inclusive aninhado** (shadow dentro de shadow). Shadow DOM fechado (`mode: "closed"`) não pode ser lido por extensões e fica de fora.
+- **iframes da mesma origem**, inclusive aninhados e iframes dentro de shadow. A posição é somada à do iframe pai e respeita o recorte do iframe, então o crachá e o clique caem no lugar certo.
+- Elemento colocado num `<slot>` continua no DOM da página e aparece uma vez só.
+
+No texto do `compact_map`, elementos de dentro de shadow ganham `[shadow]` no fim da linha e os de iframe ganham `[iframe]`. Os números continuam iguais entre `compact_map` e `numbered_screenshot`.
+
+**iframes de outra origem (cross-origin)** não são lidos: o conteúdo deles não entra na lista. O cabeçalho do `compact_map` informa quantos estão na tela (`iframes cross-origin: N (conteúdo não listado)`), e o JSON traz `crossOriginIframes`. Para agir dentro deles, use `mouse_click` com `x`,`y`.
+
+`click_number` com `"focus": true` foca o próprio elemento marcado, mesmo dentro de shadow ou iframe. Depois, `type` confere o campo que está focado de verdade, também dentro de shadow ou iframe. Campo de senha continua sempre `valor="[oculto]"`, dentro ou fora de shadow e iframe.
+
 ## Licença
 
 [MIT](LICENSE) — Copyright (c) 2026 Fabio Rieger.

@@ -220,6 +220,139 @@ async function handleRecipeSave(req, res) {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// Ilha Dinâmica e botão de pânico único do mac-conector (~/.mac-conector).
+// Tudo aqui é opcional: se a Ilha não existir ou falhar, o chrome-conector segue igual.
+// ---------------------------------------------------------------------------
+const net = require('net');
+const MAC_DIR = path.join(os.homedir(), '.mac-conector');
+const PANIC_PATH = path.join(MAC_DIR, 'panic');
+const ILHA_SOCK = path.join(MAC_DIR, 'ilha.sock');
+const ILHA_LOG_DIR = path.join(MAC_DIR, 'logs');
+const ILHA_TIMEOUT_MS = 50;
+const PANIC_ERROR = 'Pausado pelo botão de pânico no Mac. Use retomar na Ilha ou ⌘⇧. para continuar.';
+
+function isPanicked() {
+  try { return fs.existsSync(PANIC_PATH); } catch (_e) { return false; }
+}
+
+function cleanText(s, max) {
+  const t = String(s == null ? '' : s).replace(/[\r\n]+/g, ' ').trim();
+  return t.length > max ? t.slice(0, max) + '…' : t;
+}
+
+function botName(body) {
+  const b = body && typeof body.bot === 'string' ? body.bot.trim() : '';
+  return cleanText(b || process.env.MAC_CONECTOR_BOT || 'Chrome', 40) || 'Chrome';
+}
+
+// Descrição curta e segura: nunca inclui texto digitado, valores, URLs, seletores ou código.
+function describeAction(body) {
+  const a = body && body.action;
+  const n = body && Number.isInteger(Number(body.number)) ? '[' + Number(body.number) + ']' : '';
+  switch (a) {
+    case 'list_tabs': return 'Chrome · Listando abas';
+    case 'open_url': return 'Chrome · Abrindo aba';
+    case 'switch_tab': case 'activate_tab': return 'Chrome · Trocando de aba';
+    case 'close_tab': return 'Chrome · Fechando aba';
+    case 'navigate': return 'Chrome · Abrindo endereço';
+    case 'back': return 'Chrome · Voltando página';
+    case 'forward': return 'Chrome · Avançando página';
+    case 'reload': return 'Chrome · Recarregando página';
+    case 'read_page': return 'Chrome · Lendo página';
+    case 'get_html': return 'Chrome · Lendo HTML';
+    case 'compact_map': case 'mapa_compacto': return 'Chrome · Lendo mapa compacto';
+    case 'numbered_screenshot': return 'Chrome · Tirando print numerado';
+    case 'screenshot': return 'Chrome · Tirando print';
+    case 'click': case 'mouse_click': return 'Chrome · Clicando';
+    case 'click_number': return 'Chrome · Clicando em ' + (n || 'um número');
+    case 'fill': return 'Chrome · Preenchendo campo';
+    case 'type': return 'Chrome · Digitando';
+    case 'select_option': return 'Chrome · Escolhendo opção';
+    case 'press_key': return 'Chrome · Tecla';
+    case 'mouse_move': return 'Chrome · Movendo o mouse';
+    case 'scroll': return 'Chrome · Rolando página';
+    case 'drag': return 'Chrome · Arrastando';
+    case 'wait': case 'wait_for': return 'Chrome · Esperando';
+    case 'eval': return 'Chrome · Executando JavaScript';
+    case 'upload': case 'upload_file': return 'Chrome · Escolhendo arquivo';
+    case 'dialog': return 'Chrome · Diálogo da página';
+    case 'password_autofill': return 'Chrome · Senha salva do Chrome';
+    case 'batch': {
+      const k = Array.isArray(body.steps) ? body.steps.length : 0;
+      return 'Chrome · Executando lote (' + k + (k === 1 ? ' ação)' : ' ações)');
+    }
+    case 'record_start': return 'Chrome · Gravando receita';
+    case 'record_stop': return 'Chrome · Parando gravação';
+    case 'record_status': return 'Chrome · Estado da gravação';
+    case 'recipe_run': return 'Chrome · Executando receita';
+    case 'recipe_list': case 'recipe_get': return 'Chrome · Lendo receitas';
+    case 'recipe_delete': return 'Chrome · Apagando receita';
+    default: return 'Chrome · Ação';
+  }
+}
+
+function ilhaTimestamp() {
+  const d = new Date();
+  const off = -d.getTimezoneOffset();
+  const p = (x) => String(x).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds())
+    + (off >= 0 ? '+' : '-') + p(Math.floor(Math.abs(off) / 60)) + ':' + p(Math.abs(off) % 60);
+}
+
+// Mesmo formato do mac-ilha: chaves em ordem alfabética, uma linha JSON por evento.
+function appendIlhaLog(bot, action, status) {
+  try {
+    fs.mkdirSync(ILHA_LOG_DIR, { recursive: true, mode: 0o700 });
+    const d = new Date();
+    const p = (x) => String(x).padStart(2, '0');
+    const file = path.join(ILHA_LOG_DIR, d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + '.jsonl');
+    const line = JSON.stringify({ action: cleanText(action, 120), bot: cleanText(bot, 40), status, timestamp: ilhaTimestamp() }) + '\n';
+    if (!fs.existsSync(file)) fs.writeFileSync(file, '', { mode: 0o600 });
+    fs.appendFileSync(file, line);
+  } catch (_e) { /* log é opcional */ }
+}
+
+// Manda uma linha JSON ao socket da Ilha e espera a resposta, no máximo ILHA_TIMEOUT_MS. Nunca rejeita.
+function ilhaSend(req) {
+  return new Promise((resolve) => {
+    let done = false;
+    let sock;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { if (sock) sock.destroy(); } catch (_e) { /* ignora */ }
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), ILHA_TIMEOUT_MS);
+    try {
+      sock = net.connect(ILHA_SOCK);
+      sock.on('connect', () => { try { sock.write(JSON.stringify(req) + '\n'); } catch (_e) { finish(false); } });
+      sock.on('data', () => finish(true));
+      sock.on('end', () => finish(true));
+      sock.on('error', () => finish(false));
+    } catch (_e) {
+      finish(false);
+    }
+  });
+}
+
+// status: running (mostra na Ilha), ok / error (só log), blocked (mostra/loga bloqueio).
+async function notifyIlha(bot, action, status) {
+  try {
+    if (status === 'running' || status === 'blocked') {
+      const ttl = status === 'blocked' ? 5 : 8;
+      if (await ilhaSend({ cmd: 'show', bot, action, status, ttl })) return;
+      appendIlhaLog(bot, action, isPanicked() ? 'blocked' : status);
+      return;
+    }
+    if (await ilhaSend({ cmd: 'log', bot, action, status })) return;
+    appendIlhaLog(bot, action, status);
+  } catch (_e) { /* nunca quebra o comando */ }
+}
+
 const token = loadOrCreateToken();
 
 /** @type {null | { id: string, message: object, sent: boolean, resolve: Function, reject: Function, timer: NodeJS.Timeout }} */
@@ -245,6 +378,13 @@ function dropWaiter(waiter, status) {
 
 function flushCommand() {
   if (!current || current.sent) return;
+  if (current.panicCheck && isPanicked()) {
+    const pending = current;
+    current = null;
+    clearTimeout(pending.timer);
+    pending.resolve({ panicBlocked: true });
+    return;
+  }
   const waiter = waiters.shift();
   if (!waiter) return;
   clearTimeout(waiter.timer);
@@ -319,11 +459,21 @@ async function handleCmd(req, res) {
     return;
   }
   const action = body && body.action;
+  const bot = botName(body);
+  const label = describeAction(body);
+  if (isPanicked()) {
+    await notifyIlha(bot, label, 'blocked');
+    sendJson(res, 423, { id: null, ok: false, panic: true, error: PANIC_ERROR });
+    return;
+  }
   // Receitas: estas ações são só de disco e a ponte responde sozinha.
   if (['recipe_list', 'recipe_get', 'recipe_delete'].includes(action)) {
     try {
-      sendJson(res, 200, { id: null, ok: true, data: handleRecipeDisk(action, body) });
+      const data = handleRecipeDisk(action, body);
+      await notifyIlha(bot, label, 'ok');
+      sendJson(res, 200, { id: null, ok: true, data });
     } catch (err) {
+      await notifyIlha(bot, label, 'error');
       sendJson(res, 400, { ok: false, error: err.message });
     }
     return;
@@ -346,13 +496,14 @@ async function handleCmd(req, res) {
     'mouse_click', 'mouse_move', 'scroll', 'drag', 'press_key',
     'switch_tab', 'activate_tab', 'close_tab', 'navigate', 'back', 'forward', 'reload',
     'get_html', 'eval', 'select_option', 'wait_for', 'batch',
-    'upload', 'upload_file', 'dialog', 'password_autofill', 'numbered_screenshot', 'click_number',
+    'upload', 'upload_file', 'dialog', 'password_autofill', 'numbered_screenshot', 'click_number', 'compact_map', 'mapa_compacto',
     'record_start', 'record_stop', 'record_status', 'recipe_run',
   ];
   if (!allowed.includes(action)) {
     sendJson(res, 400, { ok: false, error: 'ação inválida' });
     return;
   }
+  await notifyIlha(bot, label, 'running');
   const id = crypto.randomUUID();
   const message = { id, action };
   const pass = [
@@ -362,7 +513,7 @@ async function handleCmd(req, res) {
     'expression', 'code', 'js', 'full', 'option', 'commands', 'steps',
     'timeoutMs', 'stopOnError', 'accept', 'promptText', 'number', 'doubleClick', 'focus',
     'name', 'navigate', 'vars', 'stepDelayMs', 'recipe', 'files', 'filePath',
-    'includeState', 'format', 'quality',
+    'includeState', 'format', 'quality', 'summaryChars',
   ];
   for (const key of pass) {
     if (body[key] !== undefined) message[key] = body[key];
@@ -380,6 +531,7 @@ async function handleCmd(req, res) {
       });
     }
   } catch (err) {
+    await notifyIlha(bot, label, 'error');
     sendJson(res, 400, { ok: false, error: err.message });
     return;
   }
@@ -389,7 +541,7 @@ async function handleCmd(req, res) {
       if (current && current.id === id) current = null;
       resolve(null);
     }, (action === 'batch' || action === 'recipe_run') ? BATCH_TIMEOUT_MS : CMD_TIMEOUT_MS);
-    current = { id, message, sent: false, resolve, reject, timer };
+    current = { id, message, sent: false, resolve, reject, timer, panicCheck: true };
     flushCommand();
   });
 
@@ -404,10 +556,17 @@ async function handleCmd(req, res) {
     }
   }
 
+  if (result && result.panicBlocked) {
+    await notifyIlha(bot, label, 'blocked');
+    sendJson(res, 423, { id: null, ok: false, panic: true, error: PANIC_ERROR });
+    return;
+  }
   if (!result) {
+    await notifyIlha(bot, label, 'error');
     sendJson(res, 504, { ok: false, error: 'tempo esgotado esperando a extensão (está ligada?)' });
     return;
   }
+  await notifyIlha(bot, label, result.ok ? 'ok' : 'error');
   sendJson(res, result.ok ? 200 : 500, result);
 }
 

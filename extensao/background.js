@@ -1011,6 +1011,17 @@ async function typeInTab(cmd) {
 function verifyTypedInPage(selector, text, cleared) {
   let el = null;
   try { el = selector ? document.querySelector(selector) : document.activeElement; } catch (_e) { el = null; }
+  if (!selector) {
+    for (let depth = 0; el && depth < 20; depth += 1) {
+      if (el.shadowRoot && el.shadowRoot.activeElement) { el = el.shadowRoot.activeElement; continue; }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let inner = null;
+        try { inner = el.contentDocument; } catch (_e) { inner = null; }
+        if (inner && inner.activeElement && inner.activeElement !== inner.body) { el = inner.activeElement; continue; }
+      }
+      break;
+    }
+  }
   if (!el) return { checked: false, reason: 'campo não encontrado depois de digitar' };
   const tag = (el.tagName || '').toLowerCase();
   const type = tag === 'input' ? String(el.type || 'text').toLowerCase() : '';
@@ -1509,8 +1520,76 @@ async function numberedScreenshotTab(cmd) {
   }
 }
 
+// Foco pelo número: acha o elemento marcado (inclusive em shadow root e iframe da mesma origem) e foca ele mesmo.
+function focusMarkedInPage(number, attr, fx, fy) {
+  const find = (root) => {
+    const direct = root.querySelector('[' + attr + '="' + number + '"]');
+    if (direct) return direct;
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) { const f = find(el.shadowRoot); if (f) return f; }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        try { if (el.contentDocument) { const f = find(el.contentDocument); if (f) return f; } } catch (_e) { /* outra origem */ }
+      }
+    }
+    return null;
+  };
+  let target = find(document);
+  let x = fx;
+  let y = fy;
+  if (!target) {
+    // sem marca: desce pelo ponto, atravessando shadow roots e iframes da mesma origem
+    let doc = document;
+    let lx = fx;
+    let ly = fy;
+    for (let depth = 0; depth < 20; depth += 1) {
+      let el = doc.elementFromPoint(lx, ly);
+      while (el && el.shadowRoot && el.shadowRoot.elementFromPoint(lx, ly) && el.shadowRoot.elementFromPoint(lx, ly) !== el) {
+        el = el.shadowRoot.elementFromPoint(lx, ly);
+      }
+      if (el && (el.tagName === 'IFRAME' || el.tagName === 'FRAME')) {
+        let inner = null;
+        try { inner = el.contentDocument; } catch (_e) { inner = null; }
+        if (inner) {
+          const r = el.getBoundingClientRect();
+          lx -= r.left + el.clientLeft;
+          ly -= r.top + el.clientTop;
+          doc = inner;
+          continue;
+        }
+      }
+      target = el;
+      break;
+    }
+  }
+  if (!target) return { focused: false };
+  for (let d = target; d; d = d.parentElement || (d.getRootNode && d.getRootNode().host) || null) {
+    const focusable = d.tabIndex >= 0 || d.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(d.tagName);
+    if (focusable && typeof d.focus === 'function') {
+      d.focus();
+      const active = d.getRootNode().activeElement;
+      return { focused: active === d };
+    }
+  }
+  return { focused: false };
+}
+
 // Posição atual do elemento marcado com o número, no viewport principal. Null se não achar.
 function locateMarkedInPage(number, attr) {
+  // Deslocamento do viewport de um documento dentro do viewport principal (iframes aninhados da mesma origem).
+  function frameOffsetOf(doc) {
+    let x = 0;
+    let y = 0;
+    let win = doc.defaultView;
+    while (win && win !== window && win.frameElement) {
+      const fr = win.frameElement;
+      const r = fr.getBoundingClientRect();
+      x += r.left + fr.clientLeft;
+      y += r.top + fr.clientTop;
+      win = fr.ownerDocument.defaultView;
+    }
+    return { x, y };
+  }
+
   const find = (root) => {
     const direct = root.querySelector('[' + attr + '="' + number + '"]');
     if (direct) return direct;
@@ -1545,17 +1624,18 @@ function locateMarkedInPage(number, attr) {
   // desconta ancestrais que cortam o conteudo (rolagem interna), como no print numerado
   let node = el;
   while (node) {
-    for (let p = node.parentElement; p; p = p.parentElement) {
+    for (let p = node.parentElement || (node.getRootNode && node.getRootNode().host) || null; p; p = p.parentElement || (p.getRootNode && p.getRootNode().host) || null) {
       const st = p.ownerDocument.defaultView.getComputedStyle(p);
+      const po = frameOffsetOf(p.ownerDocument);
       if (st.overflowX === 'visible' && st.overflowY === 'visible') continue;
       const pr = p.getBoundingClientRect();
       if (st.overflowX !== 'visible') {
-        left = Math.max(left, pr.left + p.clientLeft + x);
-        right = Math.min(right, pr.left + p.clientLeft + p.clientWidth + x);
+        left = Math.max(left, pr.left + p.clientLeft + po.x);
+        right = Math.min(right, pr.left + p.clientLeft + p.clientWidth + po.x);
       }
       if (st.overflowY !== 'visible') {
-        top = Math.max(top, pr.top + p.clientTop + y);
-        bottom = Math.min(bottom, pr.top + p.clientTop + p.clientHeight + y);
+        top = Math.max(top, pr.top + p.clientTop + po.y);
+        bottom = Math.min(bottom, pr.top + p.clientTop + p.clientHeight + po.y);
       }
     }
     const w = node.ownerDocument.defaultView;
@@ -1615,31 +1695,19 @@ async function clickNumberInTab(cmd) {
   const number = Number(cmd.number);
   if (!Number.isInteger(number) || number < 1) return { id: cmd.id, ok: false, error: 'number é obrigatório (inteiro a partir de 1)' };
   const map = await loadNumberMap(tabId);
-  if (!map) return { id: cmd.id, ok: false, error: 'ainda não há print numerado nesta aba; rode numbered_screenshot antes' };
+  if (!map) return { id: cmd.id, ok: false, error: 'ainda não há mapa numerado nesta aba; rode numbered_screenshot ou compact_map antes' };
   const item = map.elements.find((e) => e.number === number);
-  if (!item) return { id: cmd.id, ok: false, error: 'número ' + number + ' não existe no último print numerado (1 a ' + map.elements.length + ')' };
+  if (!item) return { id: cmd.id, ok: false, error: 'número ' + number + ' não existe no último mapa numerado (1 a ' + map.elements.length + ')' };
   const now = await inject(tabId, () => ({ url: location.href, scrollX: window.scrollX, scrollY: window.scrollY }));
   if (now.url.split('#')[0] !== map.url.split('#')[0] || Math.abs(now.scrollX - map.scrollX) > 2 || Math.abs(now.scrollY - map.scrollY) > 2) {
-    return { id: cmd.id, ok: false, error: 'a página mudou ou rolou desde o print numerado; rode numbered_screenshot de novo' };
+    return { id: cmd.id, ok: false, error: 'a página mudou ou rolou desde o último mapa numerado; rode numbered_screenshot ou compact_map de novo' };
   }
   await focusTab(tabId);
   if (cmd.focus) {
-    const r = await inject(tabId, (x, y) => {
-      let el = document.elementFromPoint(x, y);
-      while (el && el.shadowRoot && el.shadowRoot.elementFromPoint(x, y) && el.shadowRoot.elementFromPoint(x, y) !== el) {
-        el = el.shadowRoot.elementFromPoint(x, y);
-      }
-      for (let d = el; d; d = d.parentElement || (d.getRootNode && d.getRootNode().host) || null) {
-        const focusable = d.tabIndex >= 0 || d.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(d.tagName);
-        if (focusable && typeof d.focus === 'function') {
-          d.focus();
-          const active = d.getRootNode().activeElement;
-          return { focused: active === d };
-        }
-      }
-      return { focused: false };
-    }, [item.cx, item.cy]);
-    return { id: cmd.id, ok: true, data: { number, x: item.cx, y: item.cy, focus: true, focused: Boolean(r && r.focused), text: item.text } };
+    const r = await inject(tabId, focusMarkedInPage, [number, MARKS_ATTR, item.cx, item.cy]);
+    const fx = r && r.x !== undefined ? r.x : item.cx;
+    const fy = r && r.y !== undefined ? r.y : item.cy;
+    return { id: cmd.id, ok: true, data: { number, x: fx, y: fy, focus: true, focused: Boolean(r && r.focused), text: item.text } };
   }
   const button = mouseButtonName(cmd.button);
   const clickCount = cmd.doubleClick ? 2 : 1;
@@ -1659,6 +1727,228 @@ async function clickNumberInTab(cmd) {
     return { x, y, relocated: Boolean(cur) };
   });
   return { id: cmd.id, ok: true, data: { number, x: point.x, y: point.y, button, clickCount, relocated: point.relocated, text: item.text } };
+}
+
+// ---------------------------------------------------------------------------
+// Mapa compacto: os mesmos números do print numerado, só em texto (sem imagem).
+// ---------------------------------------------------------------------------
+// Roda na página depois de marksInPage, que deixou data-skybridge-mark="N" em cada elemento numerado.
+// Lê os detalhes de cada elemento marcado. Nunca lê o valor de campo de senha.
+function compactDetailsInPage(attr, summaryLimit) {
+  const all = [];
+  const scan = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      all.push(el);
+      if (el.shadowRoot) scan(el.shadowRoot);
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        try { if (el.contentDocument) scan(el.contentDocument); } catch (_e) { /* outra origem */ }
+      }
+    }
+  };
+  scan(document);
+  const clean = (s, n) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, n);
+  const visible = (el) => {
+    if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 1 && r.height >= 1;
+  };
+
+  const details = {};
+  const marked = new Set();
+  for (const el of all) {
+    const n = el.getAttribute && el.getAttribute(attr);
+    if (!n) continue;
+    marked.add(el);
+    const tag = el.tagName.toLowerCase();
+    const d = {};
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+      const type = tag === 'input' ? String(el.type || 'text').toLowerCase() : tag;
+      d.kind = tag === 'select' ? 'select' : tag === 'textarea' ? 'textarea' : 'input';
+      if (tag === 'input') d.type = type;
+      if (type === 'checkbox' || type === 'radio') {
+        d.kind = type;
+        d.checked = Boolean(el.checked);
+      } else if (type === 'password') {
+        d.value = '[oculto]';
+      } else if (type === 'file') {
+        d.value = el.files && el.files.length ? clean(Array.from(el.files).map((f) => f.name).join(', '), 60) : '';
+      } else if (['button', 'submit', 'reset', 'image'].includes(type)) {
+        d.kind = 'button';
+      } else if (tag === 'select') {
+        d.value = clean(el.selectedOptions && el.selectedOptions[0] ? el.selectedOptions[0].text : el.value, 60);
+      } else {
+        d.value = clean(el.value, 60);
+      }
+      if (el.placeholder) d.placeholder = clean(el.placeholder, 60);
+      if (el.readOnly) d.readonly = true;
+    } else if (el.isContentEditable) {
+      d.kind = 'editavel';
+      d.value = clean(el.innerText, 60);
+    }
+    if ((tag === 'a' || tag === 'area') && el.getAttribute('href')) {
+      try {
+        const u = new URL(el.href, location.href);
+        d.href = u.origin === location.origin ? (u.pathname + u.search + u.hash) : u.href;
+        d.href = clean(d.href, 80);
+      } catch (_e) { d.href = clean(el.getAttribute('href'), 80); }
+    }
+    if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') d.disabled = true;
+    const root = el.getRootNode && el.getRootNode();
+    if (root && root.host) d.shadow = true;
+    if (el.ownerDocument !== document) d.iframe = true;
+    const exp = el.getAttribute('aria-expanded');
+    if (exp === 'true' || exp === 'false') d.expanded = exp === 'true';
+    details[n] = d;
+  }
+
+  // Elementos clicáveis que existem na página mas não estão na tela agora (sem número: role e rode de novo).
+  const ROLES = ['button', 'link', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'option', 'checkbox', 'radio', 'switch'];
+  let offscreen = 0;
+  for (const el of all) {
+    if (marked.has(el)) continue;
+    const tag = el.tagName;
+    const cand = ((tag === 'A' || tag === 'AREA') && (el.hasAttribute('href') || ROLES.includes(el.getAttribute('role'))))
+      || tag === 'BUTTON' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'SUMMARY'
+      || (tag === 'INPUT' && String(el.type).toLowerCase() !== 'hidden')
+      || (el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable))
+      || ROLES.includes(el.getAttribute('role'));
+    if (!cand || !visible(el)) continue;
+    const r = el.getBoundingClientRect();
+    let x = r.left;
+    let y = r.top;
+    let win = el.ownerDocument.defaultView;
+    let hiddenFrame = false;
+    while (win && win !== window && win.frameElement) {
+      const fr = win.frameElement;
+      const frr = fr.getBoundingClientRect();
+      if (frr.width < 1 || frr.height < 1) hiddenFrame = true;
+      x += frr.left + fr.clientLeft;
+      y += frr.top + fr.clientTop;
+      win = fr.ownerDocument.defaultView;
+    }
+    if (hiddenFrame) continue;
+    if (y + r.height <= 0 || x + r.width <= 0 || y >= window.innerHeight || x >= window.innerWidth) offscreen += 1;
+  }
+
+  // iframes de outra origem: o conteúdo não pode ser lido daqui, então só contamos (os visíveis na tela).
+  let crossIframes = 0;
+  for (const el of all) {
+    if (el.tagName !== 'IFRAME' && el.tagName !== 'FRAME') continue;
+    let cross = false;
+    try { cross = !el.contentDocument; } catch (_e) { cross = true; }
+    if (!cross || !visible(el)) continue;
+    const r = el.getBoundingClientRect();
+    let x = r.left;
+    let y = r.top;
+    let win = el.ownerDocument.defaultView;
+    while (win && win !== window && win.frameElement) {
+      const fr = win.frameElement;
+      const frr = fr.getBoundingClientRect();
+      x += frr.left + fr.clientLeft;
+      y += frr.top + fr.clientTop;
+      win = fr.ownerDocument.defaultView;
+    }
+    if (y + r.height > 0 && x + r.width > 0 && y < window.innerHeight && x < window.innerWidth) crossIframes += 1;
+  }
+
+  const headings = [];
+  for (const h of all) {
+    if (!/^H[1-3]$/.test(h.tagName) || !visible(h)) continue;
+    const hr = h.getBoundingClientRect();
+    if (h.ownerDocument === document && (hr.bottom <= 0 || hr.top >= window.innerHeight)) continue;
+    const t = clean(h.innerText || h.textContent, 90);
+    if (t && !headings.includes(t)) headings.push(t);
+    if (headings.length >= 8) break;
+  }
+  const body = String((document.body && document.body.innerText) || '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+  return {
+    title: document.title || '',
+    details,
+    headings,
+    crossIframes,
+    summary: body.slice(0, summaryLimit),
+    summaryTruncated: body.length > summaryLimit,
+    offscreen,
+    scrollY: Math.round(window.scrollY),
+    pageHeight: Math.round(Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)),
+  };
+}
+
+const q = (s) => '"' + String(s == null ? '' : s).replace(/"/g, "'") + '"';
+
+function compactLine(e) {
+  const d = e;
+  let kind = d.kind || '';
+  if (!kind) {
+    if (e.role === 'link' || e.tag === 'a' || e.tag === 'area') kind = 'link';
+    else if (e.tag === 'select') kind = 'select';
+    else if (e.tag === 'textarea') kind = 'textarea';
+    else if (['checkbox', 'radio', 'combobox', 'switch', 'tab', 'menuitem', 'option', 'slider'].includes(e.role)) kind = e.role;
+    else if (e.role === 'button' || e.tag === 'button' || e.tag === 'summary') kind = 'button';
+    else kind = e.role || e.tag;
+  }
+  if (kind === 'input') kind = 'input[' + (d.type || 'text') + ']';
+  let line = '[' + e.number + '] ' + kind;
+  if (e.text) line += ' ' + q(e.text);
+  if (d.placeholder && d.placeholder !== e.text) line += ' placeholder=' + q(d.placeholder);
+  if (d.value !== undefined && d.value !== e.text) line += ' valor=' + q(d.value);
+  if (d.checked !== undefined) line += d.checked ? ' marcado' : ' desmarcado';
+  if (d.href && d.href !== e.text) line += ' (' + d.href + ')';
+  if (d.disabled) line += ' desabilitado';
+  if (d.readonly) line += ' somente-leitura';
+  if (d.expanded !== undefined) line += d.expanded ? ' aberto' : ' fechado';
+  if (e.shadow) line += ' [shadow]';
+  if (e.iframe) line += ' [iframe]';
+  return line;
+}
+
+async function compactMapTab(cmd) {
+  let tabId = requireTabId(cmd);
+  if (!tabId) {
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    tabId = active ? active.id : 0;
+  }
+  if (!tabId) return invalidTab(cmd);
+  const tab = await focusTab(tabId);
+  if (tab.switched) await sleep(200);
+  const summaryLimit = Math.max(0, Math.min(cmd.summaryChars === undefined ? 300 : Number(cmd.summaryChars) || 0, 2000));
+  const t0 = Date.now();
+  let map;
+  let extra;
+  try {
+    // Mesma função e mesmos argumentos do numbered_screenshot: mesmos elementos, mesma ordem, mesmos números.
+    map = await inject(tabId, marksInPage, [true, MARKS_OVERLAY_ID, MARKS_MAX, MARKS_ATTR]);
+  } finally {
+    // Tira os crachás desenhados (não há print), mas mantém os atributos de número para o click_number.
+    try { await inject(tabId, marksInPage, [false, MARKS_OVERLAY_ID, MARKS_MAX, MARKS_ATTR]); } catch (_e) { /* aba fechou ou navegou */ }
+  }
+  extra = await inject(tabId, compactDetailsInPage, [MARKS_ATTR, summaryLimit]);
+  map.tabId = tabId;
+  map.source = 'compact_map';
+  await saveNumberMap(tabId, map);
+
+  const elements = map.elements.map((e) => {
+    const d = (extra.details && extra.details[String(e.number)]) || {};
+    return { ...e, ...d };
+  });
+  const head = [
+    'URL: ' + map.url,
+    'Título: ' + extra.title,
+    'Elementos: ' + elements.length + (map.total > elements.length ? ' (de ' + map.total + ' na tela; limite ' + MARKS_MAX + ')' : '')
+      + (extra.offscreen ? ' | fora da tela: ' + extra.offscreen + ' (role e rode de novo)' : '')
+      + (extra.crossIframes ? ' | iframes cross-origin: ' + extra.crossIframes + ' (conteúdo não listado)' : ''),
+  ];
+  if (extra.headings.length) head.push('Títulos: ' + extra.headings.join(' | '));
+  if (summaryLimit > 0 && extra.summary) head.push('Texto: ' + extra.summary.replace(/\n/g, ' / ') + (extra.summaryTruncated ? ' …' : ''));
+  const text = head.join('\n') + '\n' + elements.map(compactLine).join('\n');
+  const ms = Date.now() - t0;
+  const format = String(cmd.format || 'both').toLowerCase();
+  const base = { tabId, url: map.url, title: extra.title, count: elements.length, truncated: map.total > elements.length, offscreen: extra.offscreen, crossOriginIframes: extra.crossIframes, viewport: map.viewport, ms };
+  let data;
+  if (format === 'text') data = { ...base, text };
+  else if (format === 'json') data = { ...base, headings: extra.headings, summary: extra.summary, elements };
+  else data = { ...base, headings: extra.headings, summary: extra.summary, text, elements };
+  return { id: cmd.id, ok: true, data };
 }
 
 async function screenshotTab(cmd) {
@@ -2710,6 +3000,10 @@ async function runCommand(cmd) {
 
     if (action === 'numbered_screenshot') {
       return await numberedScreenshotTab(cmd);
+    }
+
+    if (action === 'compact_map' || action === 'mapa_compacto') {
+      return await compactMapTab(cmd);
     }
 
     if (action === 'click_number') {
